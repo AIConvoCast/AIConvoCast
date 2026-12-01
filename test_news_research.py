@@ -1,5 +1,6 @@
 import json
 import os
+from datetime import date, timedelta
 import tempfile
 import unittest
 from decimal import Decimal
@@ -7,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace as Obj
 from unittest.mock import Mock, patch
 
+import news_research
 from news_research import research_news, usage_cost_bounds, astra_output_allowance, SOL, SOL_61, ASTRA
 
 
@@ -28,6 +30,10 @@ class ResearchBudgetTests(unittest.TestCase):
         self.env = patch.dict(os.environ, {}, clear=True)
         self.env.start()
         self.addCleanup(self.env.stop)
+        # These tests check the budget with prices treated as current; the price-date gate has its own test.
+        prices = patch.object(news_research, "PRICE_VALID_THROUGH", date.max)
+        prices.start()
+        self.addCleanup(prices.stop)
 
     def run_research(self, **kwargs):
         return research_news(self.client, "Current AI news with practical developer impact", use_astra=True,
@@ -50,6 +56,13 @@ class ResearchBudgetTests(unittest.TestCase):
         self.assertNotIn("previous_response_id", calls[1].kwargs)
         self.assertEqual(calls[1].kwargs["service_tier"], "default")
         self.assertEqual(report["status"], "astra_complete")
+
+    def test_astra_is_skipped_once_its_checked_prices_may_be_out_of_date(self):
+        with patch.object(news_research, "PRICE_VALID_THROUGH", date.today() - timedelta(days=1)):
+            brief = self.run_research()
+        self.assertIn("useful launch", brief)
+        self.client.responses.create.assert_called_once()
+        self.assertEqual(self.client.responses.create.call_args.kwargs["model"], SOL)
 
     def test_gpt_61_sol_searches_alone_and_is_priced_at_its_own_rates(self):
         self.client.responses.create.side_effect = [response(SOL_61)]

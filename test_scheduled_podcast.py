@@ -1,7 +1,7 @@
 """Regression checks for the 4 p.m. Eastern automatic podcast and backups."""
 
 import contextlib
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import io
 import os
 from pathlib import Path
@@ -251,6 +251,147 @@ class ScheduledPodcastTests(unittest.TestCase):
                     contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(schedule.main(wait=True), 0)
             wait.assert_not_called()
+
+
+
+def scheduled_run(created_at, **changes):
+    return {
+        "id": 456, "workflow_id": 10, "event": "schedule",
+        "created_at": created_at, "status": "completed", "conclusion": "success",
+        "html_url": "https://github.com/example/podcast/actions/runs/456",
+        **changes,
+    }
+
+
+class BackupCheckTests(unittest.TestCase):
+    """The backup outside GitHub's scheduler starts the episode only when no run made it."""
+
+    MONDAY_EVENING = schedule.parse_timestamp("2026-11-30T21:37:00Z")  # 4:37 p.m. Eastern
+    GENERATED = [{"name": V2_STEP, "status": "completed", "conclusion": "success"}]
+
+    @staticmethod
+    def api(runs, steps=()):
+        """A GitHub API whose history and job steps are given per call (the last one repeats)."""
+        runs, steps = list(runs), list(steps) or [[]]
+
+        def response(path, params=None):
+            if path.endswith("/jobs"):
+                return {"jobs": [{"steps": steps.pop(0) if len(steps) > 1 else steps[0]}]}
+            return {"workflow_runs": runs.pop(0) if len(runs) > 1 else runs[0]}
+        return Mock(side_effect=response)
+
+    def decide(self, runs, steps=None, now=None):
+        api = self.api([runs], [steps or []])
+        return schedule.backup_decision("example/podcast", api, now or self.MONDAY_EVENING)
+
+    def backup(self, runs, steps=(), dispatch=True):
+        now = [self.MONDAY_EVENING]
+
+        def sleep(seconds):
+            now[0] += timedelta(seconds=seconds)
+        start = Mock()
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            code = schedule.backup(dispatch=dispatch, repository="example/podcast", api_get=self.api(runs, steps),
+                                   start=start, now_fn=lambda: now[0], sleep_fn=sleep)
+        return code, start, output.getvalue()
+
+    def test_no_run_today_starts_the_episode(self):
+        action, explanation = self.decide([])
+        self.assertEqual(action, "start")
+        self.assertIn("2026-11-30", explanation)
+
+    def test_todays_runs_are_searched_from_eastern_midnight(self):
+        api = self.api([[]])
+        schedule.backup_decision("example/podcast", api, self.MONDAY_EVENING)
+        path, params = api.call_args.args
+        self.assertEqual(path, "/repos/example/podcast/actions/workflows/ai_podcast_pipeline_v2.yml/runs")
+        self.assertEqual(params["created"], "2026-11-30T05:00:00Z..2026-11-30T21:37:00Z")
+
+    def test_a_manual_run_today_means_nothing_more_is_started_whatever_its_outcome(self):
+        for status, conclusion, action in (("queued", None, "done"), ("completed", "success", "done"),
+                                           ("completed", "failure", "failed"), ("completed", "cancelled", "failed")):
+            with self.subTest(status=status, conclusion=conclusion):
+                decided, explanation = self.decide([manual_run("2026-11-30T15:00:00Z", status=status,
+                                                               conclusion=conclusion)])
+                self.assertEqual(decided, action)
+                self.assertIn("triggered by hand", explanation)
+
+    def test_an_automatic_run_that_started_generation_counts_even_if_it_failed(self):
+        steps = [{"name": V2_STEP, "status": "completed", "conclusion": "failure"}]
+        action, explanation = self.decide([scheduled_run("2026-11-30T21:04:00Z", conclusion="failure")], steps)
+        self.assertEqual(action, "failed")
+        self.assertIn("started 2026-11-30's episode (failure)", explanation)
+        self.assertEqual(self.decide([scheduled_run("2026-11-30T21:04:00Z")], self.GENERATED)[0], "done")
+
+    def test_a_failed_run_today_is_reported_and_not_retried(self):
+        steps = [{"name": V2_STEP, "status": "completed", "conclusion": "failure"}]
+        code, start, output = self.backup([[scheduled_run("2026-11-30T21:04:00Z", conclusion="failure")]], [steps])
+        self.assertEqual(code, 1)
+        start.assert_not_called()
+        self.assertIn("Recovery is manual, so nothing was started.", output)
+
+    def test_a_running_automatic_run_is_waited_for_but_queued_or_skipped_ones_are_not(self):
+        skipped = [{"name": V2_STEP, "status": "completed", "conclusion": "skipped"}]
+        self.assertEqual(self.decide([scheduled_run("2026-11-30T21:30:00Z", status="in_progress",
+                                                    conclusion=None)])[0], "wait")
+        self.assertEqual(self.decide([scheduled_run("2026-11-30T21:35:00Z", status="queued",
+                                                    conclusion=None)])[0], "start")
+        self.assertEqual(self.decide([scheduled_run("2026-11-30T21:04:00Z")], skipped)[0], "start")
+
+    def test_nothing_is_started_before_four_or_on_friday_and_saturday(self):
+        for now in ("2026-11-30T20:59:00Z", "2026-12-04T22:00:00Z", "2026-12-05T22:00:00Z"):
+            with self.subTest(now=now):
+                api = Mock(side_effect=AssertionError("no history is needed"))
+                action, _ = schedule.backup_decision("example/podcast", api, schedule.parse_timestamp(now))
+                self.assertEqual(action, "done")
+
+    def test_backup_starts_the_episode_and_reports_how_it_finished(self):
+        started = manual_run("2026-11-30T21:37:05Z", status="in_progress", conclusion=None)
+        code, start, output = self.backup([[], [started], [dict(started, status="completed", conclusion="success")]])
+        self.assertEqual(code, 0)
+        start.assert_called_once_with("example/podcast")
+        self.assertIn("Started the episode by hand.", output)
+        self.assertIn("Episode run 123 finished: success.", output)
+
+    def test_a_failed_episode_run_is_reported_as_a_failure(self):
+        started = manual_run("2026-11-30T21:37:05Z", conclusion="failure")
+        code, _, output = self.backup([[], [started]])
+        self.assertEqual(code, 1)
+        self.assertIn("finished: failure", output)
+
+    def test_without_dispatch_the_backup_only_reports(self):
+        code, start, output = self.backup([[]], dispatch=False)
+        self.assertEqual(code, 0)
+        start.assert_not_called()
+        self.assertIn("Would start the episode by hand", output)
+
+    def test_backup_waits_for_a_running_automatic_run_and_then_leaves_it(self):
+        running = scheduled_run("2026-11-30T21:30:00Z", status="in_progress", conclusion=None)
+        code, start, output = self.backup([[running]], steps=[[], self.GENERATED])
+        self.assertEqual(code, 0)
+        start.assert_not_called()
+        self.assertIn("is still running", output)
+        self.assertIn("started 2026-11-30's episode", output)
+
+    def test_a_run_still_going_after_the_wait_is_left_alone(self):
+        running = scheduled_run("2026-11-30T21:30:00Z", status="in_progress", conclusion=None)
+        code, start, output = self.backup([[running]])
+        self.assertEqual(code, 1)
+        start.assert_not_called()
+        self.assertIn("Still running after 45 minutes", output)
+
+    def test_backup_command_reports_gh_failures_and_starts_nothing(self):
+        failure = schedule.subprocess.CalledProcessError(1, ["gh", "api"], stderr="HTTP 401: Bad credentials")
+        errors = io.StringIO()
+        with patch.object(schedule.subprocess, "run", side_effect=failure) as run, \
+                contextlib.redirect_stderr(errors), contextlib.redirect_stdout(io.StringIO()):
+            code = schedule.backup_main(dispatch=True, repository="example/podcast",
+                                        now_fn=lambda: self.MONDAY_EVENING, sleep_fn=lambda seconds: None)
+        self.assertEqual(code, 1)
+        self.assertIn("Backup check failed", errors.getvalue())
+        self.assertIn("HTTP 401: Bad credentials", errors.getvalue())
+        command = run.call_args.args[0]
+        self.assertEqual(command[:4], ["gh", "api", "-X", "GET"])  # it failed reading, before any dispatch
 
 
 if __name__ == "__main__":
