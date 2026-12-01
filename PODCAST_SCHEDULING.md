@@ -47,4 +47,31 @@ This improves the chance of a start near 4 p.m. but remains best effort:
 GitHub can delay or drop every wake-up, and runner startup/setup can add time.
 See [GitHub's scheduling limitations](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule).
 
+## Backup check outside GitHub
+
+GitHub dropped every wake-up on November 23 and November 30, 2026, and on
+most other days delivered them one to three hours late. A scheduled task
+outside GitHub (a Claude Code cloud session named "AI Convo Cast backup
+episode check") therefore runs, at 4:37 p.m. Eastern, Sunday through Thursday:
+
+    python check_scheduled_podcast.py --backup --dispatch
+
+After 4 p.m. Eastern on an episode day it starts the episode by hand, as the
+**Run workflow** button does (daily news, with email), unless a V2 run that
+Eastern day:
+
+- was triggered by hand,
+- has started generation, or
+- is still running, in which case it waits up to 45 minutes and decides again.
+
+If that run did not succeed, the backup starts nothing (recovery stays manual,
+since a failed run may already have paid for or sent an episode) and exits 1.
+
+A queued run does not hold it back: a scheduled run that starts after the
+backup's manual trigger skips, as any same-day manual trigger suppresses
+automation. After starting the episode it waits up to 45 minutes for that run
+and reports how it finished; it exits 1 if that run failed or a check failed.
+Without `--dispatch` it only reports what it would do. It reads and starts runs
+with the `gh` CLI, so it works from any checkout with GitHub access.
+
 Validate scheduling changes with `python -m unittest test_scheduled_podcast -v`.
