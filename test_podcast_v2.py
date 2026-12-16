@@ -273,7 +273,7 @@ class PodcastV2RunnerTests(unittest.TestCase):
         self.assertEqual(script[1:], ("claude-opus-5-5", 0.7, True))
         # The timing comes after the requirements and before the research brief.
         self.assertRegex(script[0], r"^P4 text\n\nAdditional script requirements for this run:\n"
-                                    r"- keep it tight\n\nHeard on \w+day, \w+ \d+\.\n\ngpt-6\.1-sol output\n\nRecent episodes")
+                                    r"- keep it tight\n\nHeard on \w+day, \w+ \d+\.\n\ngpt-6\.3-astra output\n\nRecent episodes")
         # The script writer sees prior coverage so follow-ups add only new details.
         self.assertTrue(script[0].endswith("Title: Oldest\nDescription Short: Short three."))
         self.assertEqual(title[1:], ("claude-opus-5-5", 0.7, False))
@@ -671,6 +671,86 @@ class GoogleVoiceTests(unittest.TestCase):
         self.assertEqual(session.post.call_count, 1)  # no other request form is tried
         with self.assertRaisesRegex(RuntimeError, "no audio"):
             google_voice.wav_from_response({"candidates": [{"finishReason": "SAFETY", "content": {"parts": []}}]})
+
+    @staticmethod
+    def spoken(text, pace=16.0):
+        """A silent WAV as long as `text` takes to read at `pace` characters a second."""
+        import wave
+
+        buffer = io.BytesIO()
+        with wave.open(buffer, "wb") as out:
+            out.setnchannels(1)
+            out.setsampwidth(2)
+            out.setframerate(100)
+            out.writeframes(b"\0\0" * int(100 * len(text) / pace))
+        return buffer.getvalue()
+
+    def read_long_script(self, read_part):
+        """google_voice.read on a script longer than one Cloud Text-to-Speech part, for a model
+        only Agent Platform offers. Returns (script, path bytes, service, legacy, reader models)."""
+        sentence = "Agent Platform reads the whole episode in one request. "
+        script = sentence * (google_voice.CHUNK_CHARS // len(sentence) + 2)
+        client = mock.Mock()
+        client.synthesize_speech.side_effect = RuntimeError("400 The model 'gemini-3.8-flash-tts' is not supported.")
+        readers = []
+
+        def reader(google, model, credentials_file):
+            readers.append(model)
+            return read_part
+
+        def split(text, max_length, preserve_words):
+            return [text] if len(text) <= max_length else [text[:len(text) // 2], text[len(text) // 2:]]
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(google_voice, "agent_platform_reader", side_effect=reader):
+            legacy = self.legacy(directory, [], client)
+            legacy.split_text_into_chunks = mock.Mock(side_effect=split)
+            path, service = google_voice.read(legacy, script, google_voice.settings({}),
+                                              Path(directory) / "out.mp3", "gemini-3.8-flash-tts")
+            audio = Path(path).read_bytes()
+        return script, audio, service, legacy, readers
+
+    def test_agent_platform_reads_a_long_script_in_one_request(self):
+        requests = []
+
+        def read_part(chunk):
+            requests.append(chunk)
+            return self.spoken(chunk)
+        script, audio, service, legacy, readers = self.read_long_script(read_part)
+        self.assertEqual((audio, service), (b"one part", "Agent Platform"))
+        self.assertEqual(requests, [script])
+        self.assertEqual([call.kwargs["max_length"] for call in legacy.split_text_into_chunks.call_args_list],
+                         [google_voice.CHUNK_CHARS, google_voice.ONE_PASS_CHARS])  # Cloud TTS first, then one pass
+        self.assertEqual(self.leveled, [("part_1.wav", -21.0)])
+
+    def test_a_one_pass_read_that_fails_is_read_again_in_parts(self):
+        requests = []
+
+        def read_part(chunk):
+            requests.append(chunk)
+            if len(requests) == 1:
+                raise RuntimeError("The audio stopped at the output limit (MAX_TOKENS) before the text ended.")
+            return self.spoken(chunk)
+        script, audio, service, legacy, readers = self.read_long_script(read_part)
+        self.assertEqual((audio, service), (b"joined", "Agent Platform"))
+        half = len(script) // 2
+        self.assertEqual(requests, [script, script[:half], script[half:]])
+        self.assertEqual(readers, ["gemini-3.8-flash-tts"])  # one reader keeps the request form Google accepted
+        self.assertEqual(self.leveled, [("part_1.wav", -21.0), ("part_2.wav", -21.0)])
+
+    def test_agent_platform_asks_for_a_whole_episode_of_audio_and_refuses_cut_off_audio(self):
+        import base64
+
+        _, body = next(google_voice.agent_platform_requests("Part one.", google_voice.settings({})))
+        self.assertEqual(body["generationConfig"]["maxOutputTokens"], google_voice.MAX_AUDIO_TOKENS)
+        # One pass fits in the output limit (25 audio tokens a second) even at a slow 14 characters a second.
+        self.assertLess(google_voice.ONE_PASS_CHARS / 14 * 25, google_voice.MAX_AUDIO_TOKENS)
+        wav = self.wav()
+        audio = {"inlineData": {"mimeType": "audio/L16;codec=pcm;rate=24000", "data": base64.b64encode(wav).decode()}}
+        with self.assertRaisesRegex(RuntimeError, "MAX_TOKENS"):
+            google_voice.wav_from_response({"candidates": [{"finishReason": "MAX_TOKENS", "content": {"parts": [audio]}}]})
+        # Audio that is already a WAV file is kept as it is, not wrapped in a second header.
+        self.assertEqual(google_voice.wav_from_response(
+            {"candidates": [{"finishReason": "STOP", "content": {"parts": [audio]}}]}), wav)
 
     def test_google_voice_sample_counts_only_the_models_in_use_and_chirp_3(self):
         client = mock.Mock()

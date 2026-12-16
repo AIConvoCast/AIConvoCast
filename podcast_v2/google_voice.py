@@ -8,14 +8,17 @@ access, an odd pace), the whole script is read with Chirp 3 HD at the pace the
 pipeline has always used, so the episode still ships. An empty "models" list
 uses Chirp 3 HD only.
 
-The script goes in parts (Gemini-TTS takes about 4,000 bytes per request), and
-Gemini does not read every part at the same volume, so each part is brought
-to the same loudness before the parts are joined.
-
 Each model is read through the Cloud Text-to-Speech API. A model that API does
 not offer (the Gemini 3.8 TTS models, for one) is read through Google Cloud's
 Agent Platform (formerly Vertex AI) instead, with the same service account,
 voice and style prompt.
+
+Cloud Text-to-Speech takes about 4,000 bytes per request, so the script goes
+in parts there. Agent Platform takes a whole episode, so it reads the script
+in one request, with no seams where the delivery shifts between parts; if
+that fails, it reads the script again in the same parts. Gemini does not read
+every part at the same volume, so each part is brought to the same loudness
+before the parts are joined.
 """
 
 import base64
@@ -39,6 +42,11 @@ DEFAULTS = {
 # Gemini-TTS takes about 4,000 bytes of text per request. Curly quotes and
 # dashes take three bytes each, so stay well under it.
 CHUNK_CHARS = 3000
+# Agent Platform takes 8,192 input tokens and returns up to 16,384 audio tokens (25 a
+# second, about 11 minutes), so it reads up to this much text in one request: about
+# 9 minutes of speech at a normal pace. Audio cut off at the limit is refused.
+ONE_PASS_CHARS = 9000
+MAX_AUDIO_TOKENS = 16384
 TIMEOUT_SECONDS = 300
 # Narration runs about 13-17 characters a second. A part far outside this range
 # means Gemini skipped or dragged out text, so the next model (or Chirp 3 HD) reads it.
@@ -115,7 +123,8 @@ def agent_platform_requests(chunk, google):
     voice_forms = ({"voice": google["voice"]}, {"prebuiltVoiceConfig": {"voiceName": google["voice"]}})
     for version, voice in (("v1", voice_forms[0]), ("v1", voice_forms[1]), ("v1beta1", voice_forms[0])):
         yield version, {"contents": contents, "generationConfig": {
-            "responseModalities": ["AUDIO"], "speechConfig": {"voiceConfig": voice}}}
+            "responseModalities": ["AUDIO"], "maxOutputTokens": MAX_AUDIO_TOKENS,
+            "speechConfig": {"voiceConfig": voice}}}
 
 
 def api_error(response):
@@ -130,6 +139,8 @@ def api_error(response):
 def wav_from_response(data):
     """The audio in a generateContent response, as a WAV file."""
     candidates = data.get("candidates") or []
+    if candidates and candidates[0].get("finishReason") == "MAX_TOKENS":
+        raise RuntimeError("The audio stopped at the output limit (MAX_TOKENS) before the text ended.")
     parts = (candidates[0].get("content") or {}).get("parts", []) if candidates else []
     audio = next((part.get("inlineData") or part.get("inline_data") for part in parts
                   if part.get("inlineData") or part.get("inline_data")), None)
@@ -138,7 +149,7 @@ def wav_from_response(data):
         raise RuntimeError(f"The response held no audio ({reason}).")
     sound = base64.b64decode(audio["data"])
     kind = audio.get("mimeType") or audio.get("mime_type") or ""
-    if "wav" in kind:
+    if "wav" in kind or sound[:4] == b"RIFF":  # already a WAV file
         return sound
     rate = re.search(r"rate=(\d+)", kind)
     import wave
@@ -187,15 +198,15 @@ def agent_platform_reader(google, model, credentials_file=CREDENTIALS_FILE, sess
     return read_part
 
 
-def gemini(legacy, text, google, output_path, model=None, report=None, reader=None):
-    """Read text with one Gemini-TTS model, part by part, into one MP3.
+def gemini(legacy, text, google, output_path, model=None, report=None, reader=None, chunk_chars=CHUNK_CHARS):
+    """Read text with one Gemini-TTS model, in parts of up to `chunk_chars`, into one MP3.
 
     `reader` reads one part and returns a WAV (Cloud Text-to-Speech by default). `report`,
     when given, collects each part's loudness before leveling.
     """
     model = model or google["models"][0]
     read_part = reader or cloud_tts_reader(legacy, google, model)
-    chunks = legacy.split_text_into_chunks(text, max_length=CHUNK_CHARS, preserve_words=True)
+    chunks = legacy.split_text_into_chunks(text, max_length=chunk_chars, preserve_words=True)
     if not chunks or any(not chunk.strip() for chunk in chunks):
         raise ValueError("There is no text to read.")
     output_path = Path(output_path)
@@ -233,16 +244,28 @@ def gemini(legacy, text, google, output_path, model=None, report=None, reader=No
 
 def read(legacy, text, google, output_path, model, report=None):
     """(audio path, service): `model` read through Cloud Text-to-Speech, or through Agent Platform
-    when Cloud Text-to-Speech does not offer it."""
+    when Cloud Text-to-Speech does not offer it.
+
+    Agent Platform reads up to ONE_PASS_CHARS in one request; if that fails, it reads the
+    script again in CHUNK_CHARS parts before giving up on the model."""
     try:
         return gemini(legacy, text, google, output_path, model=model, report=report), "Cloud Text-to-Speech"
     except Exception as error:
         if "is not supported" not in str(error):
             raise
         print(f"  Cloud Text-to-Speech does not offer {model}; reading it through Agent Platform.")
+    reader = agent_platform_reader(google, model, getattr(legacy, "GOOGLE_TTS_SERVICE_ACCOUNT_FILE", CREDENTIALS_FILE))
+    if len(text) > CHUNK_CHARS:
+        if report is not None:
+            report.clear()
+        try:
+            return gemini(legacy, text, google, output_path, model=model, report=report, reader=reader,
+                          chunk_chars=ONE_PASS_CHARS), "Agent Platform"
+        except Exception as error:
+            print(f"  {model} did not read the script in one pass ({type(error).__name__}: {str(error)[:300]}); "
+                  f"reading it in parts of up to {CHUNK_CHARS:,} characters.")
     if report is not None:
         report.clear()
-    reader = agent_platform_reader(google, model, getattr(legacy, "GOOGLE_TTS_SERVICE_ACCOUNT_FILE", CREDENTIALS_FILE))
     return gemini(legacy, text, google, output_path, model=model, report=report, reader=reader), "Agent Platform"
 
 
