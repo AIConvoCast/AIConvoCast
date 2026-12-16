@@ -163,9 +163,10 @@ involved. `python podcast_v2/run_podcast.py --check` confirms the name is in
 
 Research steps with web search go through `news_research.py`, which caps spend
 using per-token prices in its `RATES` table, so a new research model needs its
-prices added there. Research currently uses `gpt-6.1-sol`, which searches and
-writes the brief in one pass. `gpt-6-astra` instead means a 5.6 Sol search plus
-an Astra editing pass.
+prices added there. Research currently uses `gpt-6.3-astra`, which searches and
+writes the brief in one pass (about three times the cost of `gpt-6.1-sol`, which
+works the same way). `gpt-6-astra` instead means a 5.6 Sol search plus an Astra
+editing pass.
 
 To confirm the API key can use a model, run **Update Models V2** with
 `probe_model` set. To see what research would pick today without making an

@@ -256,7 +256,7 @@ class PodcastV2RunnerTests(unittest.TestCase):
 
             def fake_research(client, prompt, **options):
                 research_calls.append((prompt, options))
-                return "gpt-6.1-sol output"
+                return "gpt-6.3-astra output"
 
             legacy.client = object()
             legacy.LOCAL_ARTIFACTS.directory = Path(directory)
@@ -266,7 +266,7 @@ class PodcastV2RunnerTests(unittest.TestCase):
                 runner.run()
 
         (research_prompt, options), = research_calls
-        self.assertEqual((options["search_model"], options["use_astra"]), ("gpt-6.1-sol", False))
+        self.assertEqual((options["search_model"], options["use_astra"]), ("gpt-6.3-astra", False))
         self.assertIsNone(options["instructions"])  # daily research keeps the default instructions
         self.assertTrue(research_prompt.startswith("P10 text\n\nP8 text\n\nTitle: Newest & best"))
         script, title = legacy.calls
@@ -770,7 +770,7 @@ class TopicEpisodeTests(unittest.TestCase):
                 runner.run()
 
         (prompt, use_astra, instructions, editor, search_model), = research_calls
-        self.assertEqual((use_astra, search_model), (False, "gpt-6.1-sol"))
+        self.assertEqual((use_astra, search_model), (False, "gpt-6.3-astra"))
         self.assertEqual((instructions, editor), ("TOPIC RESEARCH", "TOPIC EDITOR"))
         self.assertIn("Topic for this episode:\n\nMeta Muse new AI tool and adoption", prompt)
         self.assertIn("Title: Newest & best", prompt)  # prior episodes still inform the research

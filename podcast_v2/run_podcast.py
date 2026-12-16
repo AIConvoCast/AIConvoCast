@@ -28,8 +28,8 @@ VOICE_SAMPLE_PATH = V2_DIR / "voice_sample.txt"
 
 STEP_TYPES = {"recent_episodes", "model", "save_text", "voice", "merge_audio"}
 PART_PATTERN = re.compile(r"^(prompt|step|text|gcs_file|gcs_latest_text|gcs_latest_mp3):(.+)$", re.DOTALL)
-# Models that run through news_research (one Sol search, optional Astra edit).
-RESEARCH_MODELS = ("gpt-6-astra", "gpt-6.1-sol", "gpt-6-sol", "gpt-5.6-sol")
+# Models that run through news_research (one web-search call, optional Astra edit).
+RESEARCH_MODELS = ("gpt-6.3-astra", "gpt-6-astra", "gpt-6.1-sol", "gpt-6-sol", "gpt-5.6-sol")
 # Generated episodes are published the next morning; one this old that the feed
 # lacks means the feed copy is stale, so it still counts as prior coverage.
 PUBLISH_GRACE = timedelta(hours=8)
@@ -536,7 +536,8 @@ class Runner:
         if self.legacy.anthropic_model_uses_opus_adaptive_effort(model):
             temperature = 0.7
         if web_search and model.startswith(RESEARCH_MODELS):
-            # Sol searches; gpt-6-astra means "5.6 Sol search, then an Astra edit" (V1's setup).
+            # The model searches itself (a Sol model or gpt-6.3-astra); gpt-6-astra instead
+            # means "5.6 Sol search, then an Astra edit" (V1's setup).
             astra = model.startswith("gpt-6-astra")
 
             def text(key):
