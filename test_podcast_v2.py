@@ -737,13 +737,15 @@ class GoogleVoiceTests(unittest.TestCase):
         self.assertEqual(readers, ["gemini-3.8-flash-tts"])  # one reader keeps the request form Google accepted
         self.assertEqual(self.leveled, [("part_1.wav", -21.0), ("part_2.wav", -21.0)])
 
-    def test_agent_platform_asks_for_a_whole_episode_of_audio_and_refuses_cut_off_audio(self):
+    def test_one_pass_fits_googles_output_limit_and_cut_off_audio_is_refused(self):
         import base64
 
         _, body = next(google_voice.agent_platform_requests("Part one.", google_voice.settings({})))
-        self.assertEqual(body["generationConfig"]["maxOutputTokens"], google_voice.MAX_AUDIO_TOKENS)
-        # One pass fits in the output limit (25 audio tokens a second) even at a slow 14 characters a second.
-        self.assertLess(google_voice.ONE_PASS_CHARS / 14 * 25, google_voice.MAX_AUDIO_TOKENS)
+        # Agent Platform refused maxOutputTokens for Gemini 3.8 Flash TTS (400 INVALID_ARGUMENT).
+        self.assertNotIn("maxOutputTokens", body["generationConfig"])
+        # One pass fits in Google's 16,384 audio-token output limit (25 a second) even at a slow
+        # 14 characters a second.
+        self.assertLess(google_voice.ONE_PASS_CHARS / 14 * 25, 16384)
         wav = self.wav()
         audio = {"inlineData": {"mimeType": "audio/L16;codec=pcm;rate=24000", "data": base64.b64encode(wav).decode()}}
         with self.assertRaisesRegex(RuntimeError, "MAX_TOKENS"):

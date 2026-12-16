@@ -44,9 +44,10 @@ DEFAULTS = {
 CHUNK_CHARS = 3000
 # Agent Platform takes 8,192 input tokens and returns up to 16,384 audio tokens (25 a
 # second, about 11 minutes), so it reads up to this much text in one request: about
-# 9 minutes of speech at a normal pace. Audio cut off at the limit is refused.
+# 9 minutes of speech at a normal pace. It refuses a maxOutputTokens setting for these
+# models (400 INVALID_ARGUMENT on December 16, 2026), so none is sent; audio cut off at
+# the limit (finishReason MAX_TOKENS) is refused.
 ONE_PASS_CHARS = 9000
-MAX_AUDIO_TOKENS = 16384
 TIMEOUT_SECONDS = 300
 # Narration runs about 13-17 characters a second. A part far outside this range
 # means Gemini skipped or dragged out text, so the next model (or Chirp 3 HD) reads it.
@@ -123,8 +124,7 @@ def agent_platform_requests(chunk, google):
     voice_forms = ({"voice": google["voice"]}, {"prebuiltVoiceConfig": {"voiceName": google["voice"]}})
     for version, voice in (("v1", voice_forms[0]), ("v1", voice_forms[1]), ("v1beta1", voice_forms[0])):
         yield version, {"contents": contents, "generationConfig": {
-            "responseModalities": ["AUDIO"], "maxOutputTokens": MAX_AUDIO_TOKENS,
-            "speechConfig": {"voiceConfig": voice}}}
+            "responseModalities": ["AUDIO"], "speechConfig": {"voiceConfig": voice}}}
 
 
 def api_error(response):
