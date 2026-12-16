@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-09-30T22:08:32Z",
+  "updated_at": "2026-12-16T11:50:45Z",
   "source": "Update Models V2 (provider model APIs)",
   "models": [
     {
@@ -99,7 +99,19 @@
       "available": true
     },
     {
+      "name": "claude-fable-5-2",
+      "provider": "anthropic",
+      "web_search": false,
+      "available": true
+    },
+    {
       "name": "claude-haiku-4-5-20251001",
+      "provider": "anthropic",
+      "web_search": false,
+      "available": true
+    },
+    {
+      "name": "claude-haiku-5-5",
       "provider": "anthropic",
       "web_search": false,
       "available": true
@@ -168,7 +180,7 @@
       "name": "claude-sonnet-4-5-20250929",
       "provider": "anthropic",
       "web_search": true,
-      "available": true
+      "available": false
     },
     {
       "name": "claude-sonnet-4-6",
@@ -222,7 +234,7 @@
       "name": "babbage-002",
       "provider": "openai",
       "web_search": false,
-      "available": true
+      "available": false
     },
     {
       "name": "chat-latest",
@@ -234,67 +246,67 @@
       "name": "davinci-002",
       "provider": "openai",
       "web_search": false,
-      "available": true
+      "available": false
     },
     {
       "name": "gpt-3.5-turbo",
       "provider": "openai",
       "web_search": false,
-      "available": true
+      "available": false
     },
     {
       "name": "gpt-3.5-turbo-0125",
       "provider": "openai",
       "web_search": false,
-      "available": true
+      "available": false
     },
     {
       "name": "gpt-3.5-turbo-1106",
       "provider": "openai",
       "web_search": false,
-      "available": true
+      "available": false
     },
     {
       "name": "gpt-3.5-turbo-16k",
       "provider": "openai",
       "web_search": false,
-      "available": true
+      "available": false
     },
     {
       "name": "gpt-3.5-turbo-instruct",
       "provider": "openai",
       "web_search": false,
-      "available": true
+      "available": false
     },
     {
       "name": "gpt-3.5-turbo-instruct-0914",
       "provider": "openai",
       "web_search": false,
-      "available": true
+      "available": false
     },
     {
       "name": "gpt-4",
       "provider": "openai",
       "web_search": false,
-      "available": true
+      "available": false
     },
     {
       "name": "gpt-4-0613",
       "provider": "openai",
       "web_search": false,
-      "available": true
+      "available": false
     },
     {
       "name": "gpt-4-turbo",
       "provider": "openai",
       "web_search": false,
-      "available": true
+      "available": false
     },
     {
       "name": "gpt-4-turbo-2024-04-09",
       "provider": "openai",
       "web_search": false,
-      "available": true
+      "available": false
     },
     {
       "name": "gpt-4.1",
@@ -324,13 +336,13 @@
       "name": "gpt-4.1-nano",
       "provider": "openai",
       "web_search": false,
-      "available": true
+      "available": false
     },
     {
       "name": "gpt-4.1-nano-2025-04-14",
       "provider": "openai",
       "web_search": false,
-      "available": true
+      "available": false
     },
     {
       "name": "gpt-4o",
@@ -342,7 +354,7 @@
       "name": "gpt-4o-2024-05-13",
       "provider": "openai",
       "web_search": true,
-      "available": true
+      "available": false
     },
     {
       "name": "gpt-4o-2024-08-06",
@@ -372,79 +384,79 @@
       "name": "gpt-4o-mini-search-preview",
       "provider": "openai",
       "web_search": true,
-      "available": true
+      "available": false
     },
     {
       "name": "gpt-4o-mini-search-preview-2025-03-11",
       "provider": "openai",
       "web_search": true,
-      "available": true
+      "available": false
     },
     {
       "name": "gpt-4o-search-preview",
       "provider": "openai",
       "web_search": true,
-      "available": true
+      "available": false
     },
     {
       "name": "gpt-4o-search-preview-2025-03-11",
       "provider": "openai",
       "web_search": true,
-      "available": true
+      "available": false
     },
     {
       "name": "gpt-5",
       "provider": "openai",
       "web_search": true,
-      "available": true
+      "available": false
     },
     {
       "name": "gpt-5-2025-08-07",
       "provider": "openai",
       "web_search": true,
-      "available": true
+      "available": false
     },
     {
       "name": "gpt-5-chat-latest",
       "provider": "openai",
       "web_search": true,
-      "available": true
+      "available": false
     },
     {
       "name": "gpt-5-mini",
       "provider": "openai",
       "web_search": true,
-      "available": true
+      "available": false
     },
     {
       "name": "gpt-5-mini-2025-08-07",
       "provider": "openai",
       "web_search": true,
-      "available": true
+      "available": false
     },
     {
       "name": "gpt-5-nano",
       "provider": "openai",
       "web_search": true,
-      "available": true
+      "available": false
     },
     {
       "name": "gpt-5-nano-2025-08-07",
       "provider": "openai",
       "web_search": true,
-      "available": true
+      "available": false
     },
     {
       "name": "gpt-5-pro",
       "provider": "openai",
       "web_search": true,
-      "available": true
+      "available": false
     },
     {
       "name": "gpt-5-pro-2025-10-06",
       "provider": "openai",
       "web_search": true,
-      "available": true
+      "available": false
     },
     {
       "name": "gpt-5-search-api",
@@ -474,7 +486,7 @@
       "name": "gpt-5.1-chat-latest",
       "provider": "openai",
       "web_search": true,
-      "available": true
+      "available": false
     },
     {
       "name": "gpt-5.2",
@@ -492,7 +504,7 @@
       "name": "gpt-5.2-chat-latest",
       "provider": "openai",
       "web_search": true,
-      "available": true
+      "available": false
     },
     {
       "name": "gpt-5.2-pro",
@@ -510,7 +522,7 @@
       "name": "gpt-5.3-chat-latest",
       "provider": "openai",
       "web_search": true,
-      "available": true
+      "available": false
     },
     {
       "name": "gpt-5.4",
@@ -609,7 +621,19 @@
       "available": true
     },
     {
+      "name": "gpt-6-astra-healthcare",
+      "provider": "openai",
+      "web_search": true,
+      "available": true
+    },
+    {
       "name": "gpt-6-luna",
+      "provider": "openai",
+      "web_search": true,
+      "available": true
+    },
+    {
+      "name": "gpt-6-luna-healthcare",
       "provider": "openai",
       "web_search": true,
       "available": true
@@ -627,7 +651,67 @@
       "available": true
     },
     {
+      "name": "gpt-6.1-sol-healthcare",
+      "provider": "openai",
+      "web_search": true,
+      "available": true
+    },
+    {
+      "name": "gpt-6.1-terra",
+      "provider": "openai",
+      "web_search": true,
+      "available": true
+    },
+    {
+      "name": "gpt-6.1-terra-healthcare",
+      "provider": "openai",
+      "web_search": true,
+      "available": true
+    },
+    {
+      "name": "gpt-6.2-astra",
+      "provider": "openai",
+      "web_search": true,
+      "available": true
+    },
+    {
+      "name": "gpt-6.2-astra-healthcare",
+      "provider": "openai",
+      "web_search": true,
+      "available": true
+    },
+    {
+      "name": "gpt-6.2-sol",
+      "provider": "openai",
+      "web_search": true,
+      "available": true
+    },
+    {
+      "name": "gpt-6.2-sol-healthcare",
+      "provider": "openai",
+      "web_search": true,
+      "available": true
+    },
+    {
+      "name": "gpt-6.3-astra",
+      "provider": "openai",
+      "web_search": true,
+      "available": true
+    },
+    {
+      "name": "gpt-6.3-astra-healthcare",
+      "provider": "openai",
+      "web_search": true,
+      "available": true
+    },
+    {
       "name": "gpt-live-1",
+      "provider": "openai",
+      "web_search": false,
+      "available": true
+    },
+    {
+      "name": "gpt-live-1.1",
       "provider": "openai",
       "web_search": false,
       "available": true
@@ -690,85 +774,85 @@
       "name": "o1",
       "provider": "openai",
       "web_search": false,
-      "available": true
+      "available": false
     },
     {
       "name": "o1-2024-12-17",
       "provider": "openai",
       "web_search": false,
-      "available": true
+      "available": false
     },
     {
       "name": "o1-pro",
       "provider": "openai",
       "web_search": false,
-      "available": true
+      "available": false
     },
     {
       "name": "o1-pro-2025-03-19",
       "provider": "openai",
       "web_search": false,
-      "available": true
+      "available": false
     },
     {
       "name": "o3",
       "provider": "openai",
       "web_search": false,
-      "available": true
+      "available": false
     },
     {
       "name": "o3-2025-04-16",
       "provider": "openai",
       "web_search": false,
-      "available": true
+      "available": false
     },
     {
       "name": "o3-mini",
       "provider": "openai",
       "web_search": false,
-      "available": true
+      "available": false
     },
     {
       "name": "o3-mini-2025-01-31",
       "provider": "openai",
       "web_search": false,
-      "available": true
+      "available": false
     },
     {
       "name": "o4-mini",
       "provider": "openai",
       "web_search": false,
-      "available": true
+      "available": false
     },
     {
       "name": "o4-mini-2025-04-16",
       "provider": "openai",
       "web_search": false,
-      "available": true
+      "available": false
     },
     {
       "name": "o4-mini-deep-research",
       "provider": "openai",
       "web_search": false,
-      "available": true
+      "available": false
     },
     {
       "name": "o4-mini-deep-research-2025-06-26",
       "provider": "openai",
       "web_search": false,
-      "available": true
+      "available": false
     },
     {
       "name": "sora-2",
       "provider": "openai",
       "web_search": false,
-      "available": true
+      "available": false
     },
     {
       "name": "sora-2-pro",
       "provider": "openai",
       "web_search": false,
-      "available": true
+      "available": false
     }
   ]
 }
