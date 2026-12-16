@@ -1,7 +1,9 @@
-"""Source gathering with Sol and an optional, budgeted Astra editorial pass.
+"""Source gathering with one web-search call and an optional, budgeted Astra editorial pass.
 
-The comparison is the Sol pass for the SAME request. Hosted search has variable
-input costs, so it stays on Sol; Astra receives only a counted, fixed text input.
+The search runs on a Sol model or on GPT-6.3 Astra. The optional editorial pass
+(gpt-6-astra) follows a Sol search, and its comparison is the Sol pass for the SAME
+request: hosted search has variable input costs, so that setup keeps the search on
+Sol and gives Astra only a counted, fixed text input.
 """
 
 import json
@@ -18,13 +20,19 @@ SOL = "gpt-5.6-sol"
 SOL_6 = "gpt-6-sol"
 SOL_61 = "gpt-6.1-sol"
 ASTRA = "gpt-6-astra"
+ASTRA_63 = "gpt-6.3-astra"
 PRICE_CHECKED = "2026-09-30"
+# Models whose prices were checked later than PRICE_CHECKED.
+PRICES_CHECKED = {ASTRA_63: "2026-12-16"}
 PRICE_VALID_THROUGH = date(2026, 11, 21)
 # Standard-tier USD per million tokens: ordinary, cached, cache write, output.
+# GPT-6.3 Astra lists at GPT-6.2 Astra's prices; its 30-minute cache-write rate is
+# from a third-party listing (OpenAI's pricing page shows input, cached input and output).
 RATES = {SOL: tuple(map(Decimal, ("4", "0.4", "5", "20"))),
          SOL_6: tuple(map(Decimal, ("2", "0.2", "2.5", "10"))),
          SOL_61: tuple(map(Decimal, ("2", "0.1", "2.5", "10"))),
-         ASTRA: tuple(map(Decimal, ("10", "1", "12.5", "50")))}
+         ASTRA: tuple(map(Decimal, ("10", "1", "12.5", "50"))),
+         ASTRA_63: tuple(map(Decimal, ("8", "0.4", "10", "40")))}
 
 # Hidden reasoning counts toward this cap along with the brief, so it must cover the
 # reasoning for up to twelve searches. At 3,200 the November 10, 2026 research stopped unfinished.
@@ -295,16 +303,17 @@ def _usable(response):
 
 def research_news(client, prompt, *, use_astra, output_directory=None,
                   instructions=None, editor_instructions=None, search_model=SOL):
-    """One Sol search; at most one Astra call. Never retry uncertain paid calls.
+    """One web-search call; at most one Astra editorial call. Never retry uncertain paid calls.
 
     instructions/editor_instructions replace the daily-news defaults, e.g. for a
     single-topic episode; budgets and safeguards are the same either way.
-    search_model picks the Sol model that runs the web search (it must be in RATES).
+    search_model picks the model that runs the web search: a Sol model or gpt-6.3-astra
+    (it must be in RATES). use_astra adds the gpt-6-astra editorial pass after it.
     """
     if search_model not in RATES or search_model == ASTRA:
         raise ValueError(f"No search pricing for {search_model}; add it to RATES.")
     directory = Path(output_directory or "generated_mp3/research") / uuid.uuid4().hex[:12]
-    report = {"price_checked": PRICE_CHECKED, "comparison": "same-request Sol search",
+    report = {"price_checked": PRICES_CHECKED.get(search_model, PRICE_CHECKED), "comparison": "same-request Sol search",
               "search_model": search_model, "requested_editor": ASTRA if use_astra else search_model}
     _save(directory, report)
     prompt = str(prompt)

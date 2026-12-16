@@ -9,7 +9,7 @@ from types import SimpleNamespace as Obj
 from unittest.mock import Mock, patch
 
 import news_research
-from news_research import research_news, usage_cost_bounds, astra_output_allowance, SOL, SOL_61, ASTRA
+from news_research import research_news, usage_cost_bounds, astra_output_allowance, SOL, SOL_61, ASTRA, ASTRA_63
 
 
 def response(model=SOL, text="1. A useful launch. Source: https://example.com/launch", *, incoming=4000, outgoing=2500):
@@ -75,6 +75,19 @@ class ResearchBudgetTests(unittest.TestCase):
         self.assertEqual(report["search_model"], SOL_61)
         # 4,000 input at $2/M + 2,500 output at $10/M + one $0.01 search, with no cache.
         self.assertEqual(Decimal(report["sol"]["cost_lower_usd"]), Decimal("0.043"))
+
+    def test_gpt_63_astra_searches_alone_and_is_priced_at_its_own_rates(self):
+        self.client.responses.create.side_effect = [response(ASTRA_63)]
+        brief = research_news(self.client, "Current AI news", use_astra=False,
+                              output_directory=self.temp.name, search_model=ASTRA_63)
+        self.assertIn("useful launch", brief)
+        self.client.responses.create.assert_called_once()
+        request = self.client.responses.create.call_args.kwargs
+        self.assertEqual((request["model"], request["tools"][0]["type"]), (ASTRA_63, "web_search"))
+        report = self.report()
+        self.assertEqual((report["search_model"], report["price_checked"]), (ASTRA_63, "2026-12-16"))
+        # 4,000 input at $8/M + 2,500 output at $40/M + one $0.01 search, with no cache.
+        self.assertEqual(Decimal(report["sol"]["cost_lower_usd"]), Decimal("0.142"))
 
     def test_unfinished_research_names_the_reason_and_usage_and_is_not_retried(self):
         unfinished = response(SOL_61, text="1. Partial brief", outgoing=8000)

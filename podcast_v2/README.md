@@ -58,10 +58,15 @@ not supported is read through Google Cloud's Agent Platform (formerly Vertex
 AI) generateContent instead, with the same service account, voice and prompt;
 the project the service account belongs to already allows that. Gemini 2.5 Pro
 TTS is not in the list: the November 19 episode it read sounded
-worse than Chirp 3 HD. Gemini reads the script in parts and does not read every
-part at the same volume (one episode's two parts were 1.7 LU apart), so each
-part is leveled to -21 LUFS before joining. To use Chirp 3 HD only, set
-`google_voice.models` to `[]`.
+worse than Chirp 3 HD. Cloud Text-to-Speech takes about 4,000 bytes a request,
+so there Gemini reads the script in parts of up to 3,000 characters. Agent
+Platform reads up to 9,000 characters (about nine minutes of speech) in one
+request, so a whole episode is read in one pass, with no seams where the
+delivery shifts between parts; audio cut off at Google's output limit is
+refused, and if the one-pass read fails, the script is read again in 3,000-
+character parts. Gemini does not read every part at the same volume (one
+episode's two parts were 1.7 LU apart), so each part is leveled to -21 LUFS
+before joining. To use Chirp 3 HD only, set `google_voice.models` to `[]`.
 
 When the episode is assembled, narration more than 0.5 LU from the intro's
 loudness is matched to it, whichever voice read it.
@@ -163,9 +168,10 @@ involved. `python podcast_v2/run_podcast.py --check` confirms the name is in
 
 Research steps with web search go through `news_research.py`, which caps spend
 using per-token prices in its `RATES` table, so a new research model needs its
-prices added there. Research currently uses `gpt-6.1-sol`, which searches and
-writes the brief in one pass. `gpt-6-astra` instead means a 5.6 Sol search plus
-an Astra editing pass.
+prices added there. Research currently uses `gpt-6.3-astra`, which searches and
+writes the brief in one pass (about three times the cost of `gpt-6.1-sol`, which
+works the same way). `gpt-6-astra` instead means a 5.6 Sol search plus an Astra
+editing pass.
 
 To confirm the API key can use a model, run **Update Models V2** with
 `probe_model` set. To see what research would pick today without making an
