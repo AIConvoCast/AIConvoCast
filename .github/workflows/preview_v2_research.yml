@@ -8,11 +8,16 @@ name: Preview V2 Research
 # the MP3 to the run (no research). With google_voice_sample it instead reads
 # that text (or the latest episode script) with each Gemini-TTS model in the
 # episode's Google voice, and with Chirp 3 HD, levels each like an episode and
-# attaches the MP3s to compare. No uploads or
-# email, and it does not count as the day's episode. Costs one research call
-# (a few tens of cents), plus the script and title calls when include_script is
-# on, about 2,200 ElevenLabs characters for a voice sample, or a few cents of
-# Google Text-to-Speech for the Google samples.
+# attaches the MP3s to compare. With voice_comparison it instead reads the
+# opening of a saved ElevenLabs episode (voice_reference; its narration is cut
+# as the reference) with Google voice options, and with Eleven v4 Turbo if the
+# account has credits to spare, reports the ElevenLabs plan and credits, and
+# emails the MP3s; it is the only mode that emails. No uploads, and it does not
+# count as the day's episode. Costs one research call (a few tens of cents),
+# plus the script and title calls when include_script is on, about 2,200
+# ElevenLabs characters for a voice sample, or a few cents of Google
+# Text-to-Speech for the Google samples (plus up to 1,300 ElevenLabs credits
+# for the comparison's Turbo sample).
 
 permissions:
   contents: read
@@ -51,6 +56,21 @@ on:
         required: false
         type: string
         default: ''
+      voice_comparison:
+        description: 'Instead, read one passage with the ElevenLabs voice and Google voice options and email the MP3s'
+        required: false
+        type: boolean
+        default: false
+      voice_reference:
+        description: 'Voice comparison: a saved ElevenLabs narration (eleven-labs/...mp3) to compare against'
+        required: false
+        type: string
+        default: ''
+      email_samples:
+        description: 'Voice comparison: email the samples (off: attach them to the run only)'
+        required: false
+        type: boolean
+        default: true
 
 jobs:
   preview:
@@ -74,7 +94,7 @@ jobs:
 
       # Joining the sample's audio chunks needs ffmpeg.
       - name: Install ffmpeg
-        if: ${{ inputs.voice_sample || inputs.google_voice_sample }}
+        if: ${{ inputs.voice_sample || inputs.google_voice_sample || inputs.voice_comparison }}
         run: bash .github/scripts/install_ffmpeg.sh
 
       # Read-only use: checks Cloud Storage for generated episodes the feed lacks.
@@ -83,7 +103,7 @@ jobs:
           echo '${{ secrets.GOOGLE_CREDS_JSON }}' > jmio-google-api.json
 
       - name: Preview research
-        if: ${{ !inputs.voice_sample && !inputs.google_voice_sample }}
+        if: ${{ !inputs.voice_sample && !inputs.google_voice_sample && !inputs.voice_comparison }}
         run: python podcast_v2/run_podcast.py ${{ inputs.include_script && '--preview-script' || '--research-only' }}
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
@@ -112,12 +132,26 @@ jobs:
           GOOGLE_VOICE_TEXT: ${{ inputs.google_voice_text }}
           GOOGLE_VOICE_MODELS: ${{ inputs.google_voice_models }}
 
+      - name: Compare voices and email the samples
+        if: ${{ inputs.voice_comparison }}
+        run: python podcast_v2/run_podcast.py --voice-comparison
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
+          VOICE_REFERENCE: ${{ inputs.voice_reference }}
+          EMAIL_SAMPLES: ${{ inputs.email_samples }}
+          PODCAST_EMAIL_BACKEND: gmail_api
+          PODCAST_EMAIL_FROM: AIConvoCast@gmail.com
+          GMAIL_OAUTH_TOKEN_B64: ${{ secrets.GMAIL_OAUTH_TOKEN_B64 }}
+
       - name: Attach voice sample
-        if: ${{ always() && (inputs.voice_sample || inputs.google_voice_sample) }}
+        if: ${{ always() && (inputs.voice_sample || inputs.google_voice_sample || inputs.voice_comparison) }}
         uses: actions/upload-artifact@v4
         with:
           name: voice-sample-${{ github.run_id }}
-          path: generated_mp3/voice_sample_*.mp3
+          path: |
+            generated_mp3/voice_sample_*.mp3
+            generated_mp3/voice_comparison/[0-9]_*.mp3
           retention-days: 7
           if-no-files-found: error
 

@@ -12,6 +12,7 @@ from podcast_email import (
     _load_gmail_oauth_credentials,
     build_podcast_email,
     check_email_authorization,
+    send_files,
     send_podcast_email,
 )
 
@@ -184,6 +185,27 @@ class PodcastEmailTests(unittest.TestCase):
             token_info,
             scopes=[GMAIL_SEND_SCOPE],
         )
+
+
+class SendFilesTests(unittest.TestCase):
+    @patch("podcast_email._deliver", return_value="gmail_api")
+    def test_files_go_to_the_podcast_recipient_in_one_message(self, deliver):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            paths = [Path(temp_dir) / name for name in ("1_ElevenLabs.mp3", "2_Google.mp3")]
+            for path in paths:
+                path.write_bytes(b"fake mp3 " + path.name.encode())
+            with patch.dict(os.environ, {"PODCAST_EMAIL_BACKEND": "gmail_api"}, clear=True):
+                self.assertEqual(send_files("Voice samples", "Listen to these.", paths), "gmail_api")
+        message, backend = deliver.call_args.args
+        self.assertEqual(backend, "gmail_api")
+        self.assertEqual((message["From"], message["To"], message["Subject"]),
+                         ("AIConvoCast@gmail.com", "ianeoconnell@gmail.com", "Voice samples"))
+        self.assertIn("Listen to these.", message.get_body().get_content())
+        attachments = list(message.iter_attachments())
+        self.assertEqual([part.get_filename() for part in attachments], ["1_ElevenLabs.mp3", "2_Google.mp3"])
+        self.assertEqual(attachments[0].get_content_type(), "audio/mpeg")
+        self.assertEqual(attachments[1].get_content(), b"fake mp3 2_Google.mp3")
+        deliver.assert_called_once()
 
 
 class EmailAuthorizationTests(unittest.TestCase):

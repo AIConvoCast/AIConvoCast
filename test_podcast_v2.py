@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from podcast_v2 import eleven_v4, google_voice, intro_outro, run_podcast, sync_from_sheet, update_models
+from podcast_v2 import eleven_v4, google_voice, intro_outro, run_podcast, sync_from_sheet, update_models, voice_compare
 
 _SUMMARY_ENV = mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""})
 
@@ -772,6 +772,158 @@ class GoogleVoiceTests(unittest.TestCase):
         self.assertIn(f"- {google_voice.DEFAULTS['models'][0]} (the episode setting): not used (RuntimeError: NOT_FOUND)", summary)
         self.assertIn("- gemini-x-tts: not used (RuntimeError: NOT_FOUND)", summary)
         self.assertIn("- Chirp 3 HD Alnilam: FAILED", summary)
+
+
+class VoiceComparisonTests(unittest.TestCase):
+    """One passage read by the ElevenLabs reference and Google options, leveled and emailed together."""
+
+    def test_the_passage_ends_at_the_last_sentence_within_the_limit(self):
+        script = "First sentence here. Second one follows! A third? " + "Long " * 400
+        self.assertEqual(voice_compare.passage(script, limit=60), "First sentence here. Second one follows! A third?")
+        self.assertEqual(voice_compare.passage("Short script.", limit=60), "Short script.")
+        self.assertEqual(voice_compare.passage("word " * 30, limit=23), "word word word word")  # no sentence end
+
+    def test_the_script_is_the_newest_with_the_narrations_title_saved_before_it(self):
+        scripts = ["scripts/20261214_214253_OpenAI_Skydive.txt", "scripts/20261214_214400_OpenAI_Skydive.txt",
+                   "scripts/20261214_214500_OpenAI_Skydive.txt", "scripts/20261214_214300_Other_Story.txt",
+                   "scripts/20261214_214410_OpenAI_Skydive.mp3"]
+        self.assertEqual(voice_compare.matching_script("eleven-labs/20261214_214415_OpenAI_Skydive.mp3", scripts),
+                         "scripts/20261214_214400_OpenAI_Skydive.txt")
+        self.assertIsNone(voice_compare.matching_script("eleven-labs/20261214_214415_Missing.mp3", scripts))
+        self.assertEqual(voice_compare.episode_label("eleven-labs/20261214_214415_OpenAI_Skydive_Runs.mp3"),
+                         'the December 14 episode "OpenAI Skydive Runs"')
+
+    def test_the_reference_is_cut_in_the_pause_nearest_the_passages_end(self):
+        self.assertEqual(voice_compare.cut_point(10.0, [(3.0, 3.4), (9.0, 9.4), (11.4, 12.0)]), 9.2)
+        self.assertEqual(voice_compare.cut_point(10.0, [(20.0, 20.5)]), 10.0)  # no pause nearby: the estimate
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
+    def test_pauses_are_found_and_the_reference_is_cut_with_ffmpeg(self):
+        import math
+        import struct
+        import wave
+
+        with tempfile.TemporaryDirectory() as directory:
+            narration = Path(directory) / "narration.wav"
+            rate = 8000
+            with wave.open(str(narration), "wb") as out:
+                out.setnchannels(1)
+                out.setsampwidth(2)
+                out.setframerate(rate)
+                out.writeframes(b"".join(
+                    struct.pack("<h", 0 if 2.0 <= i / rate < 2.6 else int(9000 * math.sin(2 * math.pi * 220 * i / rate)))
+                    for i in range(int(rate * 4.6))))
+            (start, end), = voice_compare.silences(narration)
+            self.assertAlmostEqual(start, 2.0, delta=0.05)
+            self.assertAlmostEqual(end, 2.6, delta=0.05)
+            # The passage is half the script, so the cut is estimated at 2.3 seconds: the pause's middle.
+            clip = voice_compare.reference_excerpt(narration, "x" * 100, "x" * 50, Path(directory) / "clip.wav")
+            self.assertAlmostEqual(voice_compare.duration(clip), 2.3, delta=0.05)
+
+    def test_the_account_report_names_the_plan_credits_reset_and_v4_costs(self):
+        responses = {
+            "/user/subscription": {"tier": "creator", "character_count": 120500, "character_limit": 121000,
+                                   "next_character_count_reset_unix": 1798761600, "can_extend_character_limit": True},
+            "/models": [{"model_id": "eleven_v4", "model_rates": {"character_cost_multiplier": 1.0}},
+                        {"model_id": "eleven_v4_turbo", "model_rates": {"character_cost_multiplier": 0.5},
+                         "can_do_text_to_speech": True},
+                        {"model_id": "eleven_multilingual_v2", "token_cost_factor": 1.0}],
+            "/voices/V": {"name": "Liam"},
+        }
+
+        def get(url, headers, timeout):
+            self.assertEqual(headers, {"xi-api-key": "key"})
+            return SimpleNamespace(status_code=200, json=lambda: responses[url.split("/v1", 1)[1]], text="")
+        legacy = SimpleNamespace(ELEVENLABS_API_KEY="key", requests=SimpleNamespace(get=get))
+        lines, left, turbo, name = voice_compare.eleven_account(legacy, "V")
+        self.assertEqual((left, turbo, name), (500, "eleven_v4_turbo", "Liam"))
+        self.assertEqual(lines, [
+            "Plan: creator; 120,500 of 121,000 credits used this period, 500 left; credits reset January 1, 2027.",
+            "Usage-based billing past the monthly credits: available on this plan.",
+            "V4 models: eleven_v4 (1 credit per character), eleven_v4_turbo (0.5 credit per character)."])
+
+    def test_turbo_is_read_with_text_to_speech_or_dialogue_if_that_endpoint_refuses_it(self):
+        calls = []
+
+        def post(url, json, headers, params, timeout):
+            calls.append((url, json))
+            if "text-to-speech" in url:
+                return SimpleNamespace(status_code=400, content=b"", text='{"detail": "unsupported model"}')
+            return SimpleNamespace(status_code=200, content=b"mp3 audio", text="")
+        legacy = SimpleNamespace(ELEVENLABS_API_KEY="key", requests=SimpleNamespace(post=post))
+        eleven = {"voice_id": "V", "Stability": 0.39, "Similarity Boost": 0.7}
+        with tempfile.TemporaryDirectory() as directory:
+            path = voice_compare.eleven_read(legacy, "Hello there.", eleven, "eleven_v4_turbo",
+                                             Path(directory) / "turbo.mp3")
+            self.assertEqual(path.read_bytes(), b"mp3 audio")
+        (first_url, first), (second_url, second) = calls
+        self.assertTrue(first_url.endswith("/text-to-speech/V"))
+        self.assertEqual((first["model_id"], first["voice_settings"]),
+                         ("eleven_v4_turbo", {"stability": 0.39, "similarity_boost": 0.7}))
+        self.assertTrue(second_url.endswith("/text-to-dialogue"))
+        self.assertEqual(second["inputs"], [{"text": "Hello there.", "voice_id": "V"}])
+
+    def test_every_option_reads_the_episodes_opening_and_all_samples_go_in_one_email(self):
+        script = "Today we look at three stories. " * 60
+        reference = "eleven-labs/20261214_214415_OpenAI_Skydive.mp3"
+        reads, finished, emails = [], [], []
+
+        def read(legacy, text, google, output, model, report=None):
+            reads.append((text, google["voice"], google["prompt"], model))
+            Path(output).write_bytes(b"raw")
+            return Path(output), "Agent Platform"
+
+        def finish(legacy, source, output, intro_lufs, audio_filter=None):
+            finished.append((Path(source).name, Path(output).name, intro_lufs, audio_filter))
+            Path(output).write_bytes(b"mp3")
+            return Path(output)
+
+        with tempfile.TemporaryDirectory() as directory:
+            def download_file(name, local):
+                Path(local).write_text(script, encoding="utf-8")
+                return local
+            legacy = SimpleNamespace(
+                MP3_OUTPUT_DIR=Path(directory),
+                download_mp3_file_from_gcs=lambda name: Path(directory) / Path(name).name,
+                list_files_in_gcs_folder=lambda prefix: ["scripts/20261214_214253_OpenAI_Skydive.txt"],
+                download_file_from_gcs=download_file)
+            account = (["Plan: creator; 121,000 of 121,000 credits used this period, 0 left."], 0,
+                       "eleven_v4_turbo", "Liam")
+            with mock.patch.object(voice_compare, "eleven_account", return_value=account), \
+                    mock.patch.object(voice_compare, "reference_excerpt",
+                                      side_effect=lambda narration, script, text, output: output), \
+                    mock.patch.object(voice_compare, "finish", side_effect=finish), \
+                    mock.patch.object(voice_compare, "describe",
+                                      side_effect=lambda path, text, label: f"{Path(path).name}: {label}."), \
+                    mock.patch.object(google_voice, "read", side_effect=read), \
+                    mock.patch("podcast_v2.audio_polish.measure_loudness", return_value={"input_i": "-21.5"}), \
+                    mock.patch("podcast_email.send_files",
+                               side_effect=lambda subject, body, files: emails.append((subject, body, files))), \
+                    mock.patch.dict(os.environ, {}, clear=True):
+                files = voice_compare.compare(run_podcast.load_json(run_podcast.WORKFLOW_PATH), legacy,
+                                              reference=reference)
+            names = [path.name for path in files]
+
+        self.assertEqual(names, ["1_ElevenLabs_v4_Liam_from_20261214_episode.mp3", "3_Google_Alnilam_current.mp3",
+                                 "4_Google_Alnilam_host_style.mp3", "5_Google_Alnilam_host_style_softer_treble.mp3",
+                                 "6_Google_Puck_host_style.mp3", "7_Google_Charon_host_style.mp3",
+                                 "8_Google_Achird_host_style.mp3"])
+        text = voice_compare.passage(script)
+        self.assertTrue(text.startswith("Today we look at three stories.") and len(text) <= voice_compare.PASSAGE_CHARS)
+        episode_prompt = google_voice.DEFAULTS["prompt"]
+        self.assertEqual(reads, [(text, "Alnilam", episode_prompt, "gemini-3.8-flash-tts")]
+                         + [(text, voice, voice_compare.HOST_PROMPT, "gemini-3.8-flash-tts")
+                            for voice in ("Alnilam", "Puck", "Charon", "Achird")])
+        # The softer version filters sample 4's reading; every sample is leveled to the intro.
+        self.assertIn(("raw_4_Google_Alnilam_host_style.mp3", "5_Google_Alnilam_host_style_softer_treble.mp3",
+                       -21.5, voice_compare.SOFTER_TREBLE), finished)
+        self.assertEqual({entry[2] for entry in finished}, {-21.5})
+        (subject, body, attached), = emails
+        self.assertEqual([path.name for path in attached], names)
+        self.assertIn("No Eleven v4 Turbo sample: the account has 0 credits left", body)
+        self.assertIn("Plan: creator; 121,000 of 121,000 credits used this period, 0 left.", body)
+        self.assertIn('the opening of the December 14 episode "OpenAI Skydive"', body)
+        self.assertIn(text, body)
 
 
 class SyncFromSheetTests(unittest.TestCase):
