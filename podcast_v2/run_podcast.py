@@ -688,6 +688,11 @@ def main(argv=None):
                         help="Read podcast_v2/voice_sample.txt (or, with GOOGLE_VOICE_TEXT=latest_script, the "
                              "latest episode script) with each Gemini-TTS model and Chirp 3 HD to compare "
                              "them; GOOGLE_VOICE_MODELS lists the models (no upload or email).")
+    parser.add_argument("--voice-comparison", action="store_true",
+                        help="Read one passage with the episode's ElevenLabs voice (cut from the saved narration "
+                             "in $VOICE_REFERENCE, plus Eleven v4 Turbo if credits allow) and Google voice "
+                             "options, report the ElevenLabs plan and credits, and email the MP3s "
+                             "(no upload or episode).")
     parser.add_argument("--preview-script", action="store_true",
                         help="Run through the script and title/description and show them "
                              "(no audio, uploads or email).")
@@ -728,6 +733,12 @@ def main(argv=None):
         models = [m.strip() for m in os.getenv("GOOGLE_VOICE_MODELS", "").split(",") if m.strip()]
         latest = os.getenv("GOOGLE_VOICE_TEXT", "sample").strip() == "latest_script"
         return 1 if google_voice_sample(workflow, legacy, models=models or None, latest_script=latest) else 0
+    if args.voice_comparison:
+        from podcast_v2.voice_compare import compare
+
+        reference = os.getenv("VOICE_REFERENCE", "").strip() or None
+        email = os.getenv("EMAIL_SAMPLES", "true").strip().lower() != "false"
+        return 0 if compare(workflow, legacy, reference=reference, email=email) else 1
     stop_after = "title" if args.preview_script else "research" if args.research_only else None
     # A preview must never reach the upload, audio or email steps.
     if stop_after and stop_after not in [step["id"] for step in workflow["steps"]]:

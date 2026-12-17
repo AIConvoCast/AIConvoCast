@@ -407,6 +407,33 @@ def send_podcast_email(
     _deliver_saved(message, message_path, backend)
 
 
+def send_files(subject: str, body: str, attachments) -> str:
+    """Email files (such as voice samples) to the podcast recipient; returns the backend used.
+
+    Uses the same sender, recipient and delivery as the episode email. One attempt:
+    an unconfirmed delivery is raised, never resent automatically.
+    """
+    backend = os.getenv("PODCAST_EMAIL_BACKEND", "gmail_api").strip().lower()
+    if backend not in {"gmail_api", "smtp"}:
+        raise RuntimeError("PODCAST_EMAIL_BACKEND must be either 'gmail_api' or 'smtp'.")
+    if backend == "gmail_api":
+        sender = os.getenv("PODCAST_EMAIL_FROM", DEFAULT_SENDER).strip()
+    else:
+        sender = (os.getenv("PODCAST_EMAIL_FROM", "").strip()
+                  or _required_env("PODCAST_SMTP_USERNAME").strip())
+    message = EmailMessage()
+    message["From"] = sender
+    message["To"] = os.getenv("PODCAST_EMAIL_TO", DEFAULT_RECIPIENT).strip()
+    message["Subject"] = subject
+    message["Date"] = formatdate(localtime=True)
+    message["Message-ID"] = make_msgid(domain=sender.rsplit("@", 1)[-1])
+    message.set_content(body)
+    for path in map(Path, attachments):
+        main_type, sub_type = _attachment_type(path)
+        message.add_attachment(path.read_bytes(), maintype=main_type, subtype=sub_type, filename=path.name)
+    return _deliver(message, backend)
+
+
 def resend_saved_email(path, *, allow_uncertain=False):
     """Explicit recovery command; never regenerate audio or silently duplicate mail."""
     path = Path(path)
