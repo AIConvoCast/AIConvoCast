@@ -87,6 +87,22 @@ whole, in dB), and the MP3s are attached. Model names Google does not know are
 listed as not used. The run fails only if a model the workflow uses, or
 Chirp 3 HD, fails.
 
+To compare voices side by side, turn on `voice_comparison` and set
+`voice_reference` to a saved narration (`eleven-labs/<stamp>_<title>.mp3`). Every
+sample reads the opening of that episode's script (about 1,300 characters):
+
+- the episode's own ElevenLabs narration, cut at a pause (no credits);
+- Eleven v4 Turbo, only if the credits left cover the passage;
+- Gemini 3.8 Flash TTS: Alnilam as episodes use it, Alnilam with a
+  podcast-host style prompt (plain, and with the treble softened), and Puck,
+  Charon and Achird with that prompt.
+
+A Google reading well off the show's pace is read once more. The samples are
+leveled to the intro and emailed in one message (`email_samples` off attaches
+them to the run only). The report gives each sample's length, pace, pauses and
+brightness, and the ElevenLabs plan, credits left, reset date and V4 credit
+costs (`podcast_v2/voice_compare.py`).
+
 To roll back narration, set `elevenlabs.Model` to `eleven_v3` in both workflow
 files. V2 still supports the existing Text to Speech helper for that model.
 

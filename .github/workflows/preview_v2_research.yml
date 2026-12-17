@@ -16,8 +16,8 @@ name: Preview V2 Research
 # count as the day's episode. Costs one research call (a few tens of cents),
 # plus the script and title calls when include_script is on, about 2,200
 # ElevenLabs characters for a voice sample, or a few cents of Google
-# Text-to-Speech for the Google samples (plus up to 1,300 ElevenLabs credits
-# for the comparison's Turbo sample).
+# Text-to-Speech for the Google samples (plus about 650 ElevenLabs credits for
+# the comparison's Turbo sample, which is skipped when credits run short).
 
 permissions:
   contents: read
