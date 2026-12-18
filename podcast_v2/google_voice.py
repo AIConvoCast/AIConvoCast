@@ -1,12 +1,18 @@
 """Google narration for V2, used when ElevenLabs is out of credits.
 
 Gemini-TTS reads the script in one of the Chirp 3 HD voices, steered by a short
-newsreader style prompt. The voice step's "google_voice" entry in
+podcast-host style prompt. The voice step's "google_voice" entry in
 workflow.json lists the Gemini models to use, newest first; the first one
 Google accepts reads the whole script. If none works (an unknown model, no
 access, an odd pace), the whole script is read with Chirp 3 HD at the pace the
 pipeline has always used, so the episode still ships. An empty "models" list
 uses Chirp 3 HD only.
+
+Gemini's pace varies from one reading to the next, sometimes dragging well
+below the show's usual 16 characters a second with long pauses, so a part read
+off that pace is read once more and the reading nearer it is kept. Gemini also
+sounds brighter than the ElevenLabs voice, so each part's treble is turned down
+("treble_cut_db") before the parts are leveled and joined.
 
 Each model is read through the Cloud Text-to-Speech API. A model that API does
 not offer (the Gemini 3.8 TTS models, for one) is read through Google Cloud's
@@ -33,11 +39,18 @@ DEFAULTS = {
     # read through Cloud Text-to-Speech, backs it up until Google retires it.
     "models": ["gemini-3.8-flash-tts", "gemini-3.1-flash-tts-preview"],
     "voice": "Alnilam",
+    # A podcast host rather than a newsreader: it read with fewer long pauses in the
+    # December 17, 2026 voice comparison.
     "prompt": (
-        "Read this news script as a professional podcast newsreader: clear, natural and even, "
-        "at a steady conversational pace, with the same tone and volume from start to finish. "
+        "Read this script aloud as the host of a daily AI news podcast, speaking to listeners who "
+        "follow AI closely. Sound warm, engaged and conversational, as if explaining interesting news "
+        "to a friend, with natural rhythm and light emphasis on names and key numbers. Keep a lively, "
+        "natural pace without long pauses, and the same tone and volume from start to finish. "
         "Say NVIDIA as en-VID-ee-uh, OpenAI as Open A I, and xAI as X A I."
     ),
+    # Gemini 3.8 Flash TTS measured about 5 dB brighter above 4 kHz than Eleven v4 (December
+    # 2026), which sounds harsher; each part is turned down this much above 4.5 kHz (0: off).
+    "treble_cut_db": 5,
 }
 # Gemini-TTS takes about 4,000 bytes of text per request. Curly quotes and
 # dashes take three bytes each, so stay well under it.
@@ -52,6 +65,11 @@ TIMEOUT_SECONDS = 300
 # Narration runs about 13-17 characters a second. A part far outside this range
 # means Gemini skipped or dragged out text, so the next model (or Chirp 3 HD) reads it.
 PACE_RANGE = (8.0, 24.0)
+# The show's narration runs about 16 characters a second (Eleven v4: 16.0). A part read
+# outside STEADY_PACE is read once more and the reading nearer TYPICAL_PACE kept: in the
+# December 17, 2026 voice comparison, two of six first readings dragged to 5.8 and 10.3.
+STEADY_PACE = (13.0, 21.0)
+TYPICAL_PACE = 16.0
 # Every part is brought to this loudness before joining; the episode merge then
 # matches the whole narration to the intro.
 PART_LUFS = -21.0
@@ -86,6 +104,44 @@ def loudness(path):
     from podcast_v2.audio_polish import measure_loudness
 
     return float(measure_loudness(path)["input_i"])
+
+
+def soften(path, destination, cut_db):
+    """`path` with the treble above 4.5 kHz turned down by `cut_db` dB; kept as it is if that fails."""
+    import subprocess
+
+    try:
+        subprocess.run(["ffmpeg", "-hide_banner", "-nostdin", "-y", "-i", str(path), "-af",
+                        f"highshelf=f=4500:g=-{float(cut_db):g}", "-c:a", "pcm_s16le", str(destination)],
+                       check=True, capture_output=True, text=True)
+        return Path(destination)
+    except Exception as error:  # a brighter part is better than no episode
+        print(f"  Part kept at its own treble ({type(error).__name__}).")
+        return path
+
+
+def steady_reading(read_part, chunk, model, index, count):
+    """One part's WAV. A reading off the show's pace (STEADY_PACE) is read once more and the
+    reading nearer TYPICAL_PACE is kept; a reading outside normal speech (PACE_RANGE) never is."""
+    kept = None
+    for attempt in (1, 2):
+        audio = read_part(chunk)
+        if not audio:
+            raise RuntimeError(f"{model} returned no audio for part {index} of {count}.")
+        length = seconds(audio)
+        pace = len(chunk) / length if length else float("inf")
+        if STEADY_PACE[0] <= pace <= STEADY_PACE[1]:
+            return audio
+        if PACE_RANGE[0] <= pace <= PACE_RANGE[1] and (
+                kept is None or abs(pace - TYPICAL_PACE) < abs(kept[1] - TYPICAL_PACE)):
+            kept = (audio, pace)
+        if attempt == 1:
+            print(f"  {model} read part {index} of {count} at {pace:.1f} characters a second; reading it again.")
+    if kept is None:
+        raise RuntimeError(f"{model} part {index} read {len(chunk)} characters in {length:.1f} "
+                           f"seconds ({pace:.1f} a second), outside normal speech.")
+    print(f"  Kept the reading at {kept[1]:.1f} characters a second.")
+    return kept[0]
 
 
 def level(path, destination, target=PART_LUFS):
@@ -213,15 +269,9 @@ def gemini(legacy, text, google, output_path, model=None, report=None, reader=No
     # Nothing becomes the episode's audio until every part has been read.
     with tempfile.TemporaryDirectory(prefix="gemini_tts_", dir=output_path.parent) as folder:
         parts = []
+        cut = float(google.get("treble_cut_db") or 0)
         for index, chunk in enumerate(chunks, start=1):
-            audio = read_part(chunk)
-            if not audio:
-                raise RuntimeError(f"{model} returned no audio for part {index} of {len(chunks)}.")
-            length = seconds(audio)
-            pace = len(chunk) / length if length else float("inf")
-            if not PACE_RANGE[0] <= pace <= PACE_RANGE[1]:
-                raise RuntimeError(f"{model} part {index} read {len(chunk)} characters in {length:.1f} "
-                                   f"seconds ({pace:.1f} a second), outside normal speech.")
+            audio = steady_reading(read_part, chunk, model, index, len(chunks))
             part = Path(folder) / f"part_{index}.wav"
             part.write_bytes(audio)
             if report is not None:
@@ -229,8 +279,11 @@ def gemini(legacy, text, google, output_path, model=None, report=None, reader=No
                     report.setdefault("parts_lufs", []).append(round(loudness(part), 1))
                 except Exception:
                     report.setdefault("parts_lufs", []).append(None)
+            if cut:
+                part = soften(part, Path(folder) / f"part_{index}_softer.wav", cut)
             parts.append(level(part, Path(folder) / f"part_{index}_leveled.wav"))
-        print(f"  Gemini-TTS ({model}, {google['voice']}): {len(parts)} part(s), each leveled to {PART_LUFS} LUFS.")
+        print(f"  Gemini-TTS ({model}, {google['voice']}): {len(parts)} part(s), "
+              + (f"treble {cut:g} dB lower above 4.5 kHz, " if cut else "") + f"each leveled to {PART_LUFS} LUFS.")
         if len(parts) == 1:
             from pydub import AudioSegment
 

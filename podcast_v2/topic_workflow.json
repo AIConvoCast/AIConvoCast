@@ -73,7 +73,7 @@
       "elevenlabs": {
         "voice_id": "TX3LPaxmHKxFdv7VOQHJ",
         "Voice": "21m00Tcm4TlvDq8ikWAM",
-        "Model": "eleven_v4",
+        "Model": "eleven_v4_turbo",
         "Stability": 0.39,
         "Similarity Boost": 0.7
       },
@@ -83,7 +83,8 @@
           "gemini-3.1-flash-tts-preview"
         ],
         "voice": "Alnilam",
-        "prompt": "Read this news script as a professional podcast newsreader: clear, natural and even, at a steady conversational pace, with the same tone and volume from start to finish. Say NVIDIA as en-VID-ee-uh, OpenAI as Open A I, and xAI as X A I."
+        "prompt": "Read this script aloud as the host of a daily AI news podcast, speaking to listeners who follow AI closely. Sound warm, engaged and conversational, as if explaining interesting news to a friend, with natural rhythm and light emphasis on names and key numbers. Keep a lively, natural pace without long pauses, and the same tone and volume from start to finish. Say NVIDIA as en-VID-ee-uh, OpenAI as Open A I, and xAI as X A I.",
+        "treble_cut_db": 5
       },
       "google_fallback_voice_id": "1"
     },

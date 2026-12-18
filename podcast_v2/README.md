@@ -15,7 +15,7 @@ action and its Google Sheet are unchanged but are now manual only.
 | `prompts/episode_timing.txt` | Episodes are posted the morning after they are made. The `episode_timing` part fills in the recording time and the listeners' today, yesterday and tomorrow, so the script says "yesterday" for the recording day. |
 | `models.json` | Known models by name, with web-search support and availability. |
 | `run_podcast.py` | The runner (`--check` validates only, `--no-email` skips the email). |
-| `eleven_v4.py` | Single-voice V4 narration through the Text to Dialogue REST API. |
+| `eleven_v4.py` | Single-voice V4 narration (Eleven v4 or Eleven v4 Turbo) through ElevenLabs' REST API. |
 | `voice_sample.txt` | Sample narration text for the `voice_sample` preview. |
 | `intro_outro.py`, `intro_outro.json` | Inspect and re-record the intro and outro (the **Intro and Outro V2** action). |
 | `synth_bed.py` | The light synth music bed for the intro and outro candidates. |
@@ -27,10 +27,17 @@ Google text-to-speech, but nothing reads or writes the sheet.
 
 ## Narration
 
-Daily and custom-topic episodes use `eleven_v4` with the existing voice ID
-`TX3LPaxmHKxFdv7VOQHJ`. V2 sends Stability and Similarity through the Text to
-Dialogue endpoint, using sentence-aware chunks below its recommended 2,000
-character request limit and 100-character adjacent-text context for continuity.
+Daily and custom-topic episodes use `eleven_v4_turbo` (Eleven v4 Turbo) with the
+existing voice ID `TX3LPaxmHKxFdv7VOQHJ` (Liam). Turbo costs half the credits of
+`eleven_v4` (0.5 a character), so a month of episodes, about 22 at roughly 6,200
+characters, fits in the Creator plan instead of running out about five episodes
+early, and it ranks level with Eleven v4 in blind listening tests. V2 sends
+Stability and Similarity through the Text to Dialogue endpoint, using
+sentence-aware chunks below its recommended 2,000 character request limit and
+100-character adjacent-text context for continuity. If Text to Dialogue refuses
+Turbo on the first chunk, every chunk is read through Text to Speech instead, with
+the same voice, settings and adjacent text; the log says which endpoint read the
+episode.
 The output format stays MP3 at 44.1 kHz/128 kbps, avoiding new subscription-tier
 requirements; existing chunk assembly and final episode finishing still apply.
 V4 audio arrives at about -26 LUFS, about 3.5 LU quieter than V3 narration and
@@ -40,17 +47,25 @@ match it, so there is no jump in volume after the intro.
 
 V4 does not support Speed or Style, so those fields are omitted. V3 also did not
 support the former Speed setting; no audio speed adjustment is added. The same
-voice ID can sound different on V4. If V4 fails for any reason other than
-credits or quota, the same voice is retried once on Eleven v3 so the episode
-still ships; the log and the run page's **Narration** line say which model and
-voice were used.
+voice ID can sound different on V4. If Turbo fails for any reason other than
+credits or quota, the same voice is retried on Eleven v4, then once on Eleven v3,
+so the episode still ships; the log and the run page's **Narration** line say
+which model and voice were used.
 
 When ElevenLabs is out of credits or quota, the Google voice reads the episode
 (`google_voice.py`). The voice step's `google_voice` entry in both workflow
-files lists the Gemini-TTS models to use, newest first, the voice (Alnilam) and
-a short newsreader style prompt. The first model Google accepts reads the whole
-script; if none works, or a part comes back at an odd pace (skipped or dragged
-text), the whole script is read with Chirp 3 HD Alnilam at 1.08 instead. The
+files lists the Gemini-TTS models to use, newest first, the voice (Alnilam), a
+short podcast-host style prompt (warm and conversational, a lively pace without
+long pauses, the same tone and volume throughout) and `treble_cut_db`. Gemini's
+pace varies between readings: in the December 17 comparison two of six first
+readings dragged to 5.8 and 10.3 characters a second, against the show's usual
+16. So a part read outside 13-21 characters a second is read once more and the
+reading nearer 16 is kept. Gemini also measured about 5 dB brighter above 4 kHz
+than Eleven v4, which sounds harsher, so each part's treble is turned down
+`treble_cut_db` (5) dB above 4.5 kHz before leveling (0 turns that off). The
+first model Google accepts reads the whole script; if none works, or a part
+comes back far outside normal speech twice (skipped or dragged text), the whole
+script is read with Chirp 3 HD Alnilam at 1.08 instead. The
 list holds `gemini-3.8-flash-tts`, Google's newest TTS model (September 2026),
 then `gemini-3.1-flash-tts-preview` until Google retires that preview. The
 Cloud Text-to-Speech API does not offer the 3.8 models, so a model it reports as
@@ -73,7 +88,9 @@ loudness is matched to it, whichever voice read it.
 
 To hear the voice before an episode uses it, run **Preview V2 Research** with
 `voice_sample` on. It narrates `voice_sample.txt` (two V4 requests, about 2,200
-characters, with no fallback so a V4 problem shows as a failure), attaches the
+characters, or 1,100 credits on Turbo; `voice_sample_chars` reads only the
+opening, up to that many characters, for a cheaper check), with no fallback so a
+V4 problem shows as a failure, attaches the
 MP3 (leveled to the intro, as in an episode) to the run as the `voice-sample`
 artifact, reports its pace and loudness next to the intro, outro and latest
 saved audio, and uploads or emails nothing. With `google_voice_sample` on, it
@@ -92,19 +109,22 @@ To compare voices side by side, turn on `voice_comparison` and set
 sample reads the opening of that episode's script (about 1,300 characters):
 
 - the episode's own ElevenLabs narration, cut at a pause (no credits);
-- Eleven v4 Turbo, only if the credits left cover the passage;
-- Gemini 3.8 Flash TTS: Alnilam as episodes use it, Alnilam with a
-  podcast-host style prompt (plain, and with the treble softened), and Puck,
-  Charon and Achird with that prompt.
+- the other V4 model (Eleven v4 while episodes use Turbo), only if the credits
+  left cover the passage;
+- Gemini 3.8 Flash TTS, read exactly as an episode's Google voice: Alnilam as
+  episodes use it, Alnilam as episodes used it until December 18 (newsreader
+  prompt, treble as read), and Puck, Charon and Achird with the episode's prompt
+  and treble.
 
-A Google reading well off the show's pace is read once more. The samples are
+The samples are
 leveled to the intro and emailed in one message (`email_samples` off attaches
 them to the run only). The report gives each sample's length, pace, pauses and
 brightness, and the ElevenLabs plan, credits left, reset date and V4 credit
 costs (`podcast_v2/voice_compare.py`).
 
-To roll back narration, set `elevenlabs.Model` to `eleven_v3` in both workflow
-files. V2 still supports the existing Text to Speech helper for that model.
+To go back to full-price Eleven v4, set `elevenlabs.Model` to `eleven_v4` in both
+workflow files; to roll back further, `eleven_v3`. V2 still supports the existing
+Text to Speech helper for that model.
 
 ## Intro and outro
 

@@ -10,14 +10,16 @@ name: Preview V2 Research
 # episode's Google voice, and with Chirp 3 HD, levels each like an episode and
 # attaches the MP3s to compare. With voice_comparison it instead reads the
 # opening of a saved ElevenLabs episode (voice_reference; its narration is cut
-# as the reference) with Google voice options, and with Eleven v4 Turbo if the
-# account has credits to spare, reports the ElevenLabs plan and credits, and
+# as the reference) with Google voice options, and with the other V4 model if
+# the account has credits to spare, reports the ElevenLabs plan and credits, and
 # emails the MP3s; it is the only mode that emails. No uploads, and it does not
 # count as the day's episode. Costs one research call (a few tens of cents),
 # plus the script and title calls when include_script is on, about 2,200
-# ElevenLabs characters for a voice sample, or a few cents of Google
-# Text-to-Speech for the Google samples (plus about 650 ElevenLabs credits for
-# the comparison's Turbo sample, which is skipped when credits run short).
+# ElevenLabs characters for a voice sample (1,100 credits on Eleven v4 Turbo;
+# voice_sample_chars reads less), or a few cents of Google
+# Text-to-Speech for the Google samples (plus about 1,300 ElevenLabs credits for
+# the comparison's Eleven v4 sample, 650 for a Turbo one, skipped when credits
+# run short).
 
 permissions:
   contents: read
@@ -40,6 +42,11 @@ on:
         required: false
         type: boolean
         default: false
+      voice_sample_chars:
+        description: 'Voice sample: read only the opening, up to this many characters (blank: all, about 2,200)'
+        required: false
+        type: string
+        default: ''
       google_voice_sample:
         description: 'Instead, read sample text with each Google voice model and attach the MP3s (no research)'
         required: false
@@ -121,6 +128,7 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
           CUSTOM_TOPIC: ${{ github.event.inputs.custom_topic || '' }}
+          VOICE_SAMPLE_CHARS: ${{ inputs.voice_sample_chars }}
 
       - name: Read Google voice samples
         if: ${{ inputs.google_voice_sample }}
