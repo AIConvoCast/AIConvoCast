@@ -4,9 +4,11 @@ voice options, leveled like an episode and emailed as MP3s with a short report.
 The ElevenLabs reference is cut from a saved episode narration, so it needs no
 credits, and the passage is the opening of that episode's script, so every sample
 reads the same words. When the ElevenLabs account has credits to spare, the passage
-is also read with Eleven v4 Turbo (about half the credits of Eleven v4). The report
-lists the ElevenLabs plan, credits and the cost of each V4 model. Nothing is uploaded
-and no episode is made.
+is also read with the other V4 model (Eleven v4 Turbo when episodes use Eleven v4,
+and the reverse). The Google samples are read exactly as an episode's Google voice
+would be (see google_voice.py), plus Alnilam as episodes used it before December 18,
+2026. The report lists the ElevenLabs plan, credits and the cost of each V4 model.
+Nothing is uploaded and no episode is made.
 """
 
 import math
@@ -20,31 +22,24 @@ ELEVEN_API = "https://api.elevenlabs.io/v1"
 # About 75-90 seconds of speech: long enough to judge a voice, small enough to email.
 PASSAGE_CHARS = 1300
 GOOGLE_MODEL = "gemini-3.8-flash-tts"
-HOST_PROMPT = (
-    "Read this script aloud as the host of a daily AI news podcast, speaking to listeners who "
-    "follow AI closely. Sound warm, engaged and conversational, as if explaining interesting news "
-    "to a friend, with natural rhythm and light emphasis on names and key numbers. Keep a lively, "
-    "natural pace without long pauses. "
+# The style prompt Google episodes used until December 18, 2026, with the treble left as read.
+NEWSREADER_PROMPT = (
+    "Read this news script as a professional podcast newsreader: clear, natural and even, "
+    "at a steady conversational pace, with the same tone and volume from start to finish. "
     "Say NVIDIA as en-VID-ee-uh, OpenAI as Open A I, and xAI as X A I."
 )
-# The show's narration runs 15-17 characters a second (Eleven v4 Liam: 16). A Gemini reading
-# well outside this is read once more, and the reading nearer 16 is kept (and noted).
-NORMAL_PACE = (13.0, 21.0)
-TYPICAL_PACE = 16.0
-# Gemini 3.8 Flash TTS measures about 5 dB brighter than Eleven v4 above 4 kHz.
-SOFTER_TREBLE = "highshelf=f=4500:g=-5"
-# (file name, description, voice, style prompt; None keeps the episode's prompt)
+# (file name, description, voice, settings over the episode's google_voice settings)
 GOOGLE_OPTIONS = (
-    ("3_Google_Alnilam_current", "Google Alnilam, as episodes use it now", "Alnilam", None),
-    ("4_Google_Alnilam_host_style", "Google Alnilam with a warmer podcast-host style prompt", "Alnilam", HOST_PROMPT),
-    ("6_Google_Puck_host_style", "Google Puck (upbeat) with the podcast-host style prompt", "Puck", HOST_PROMPT),
-    ("7_Google_Charon_host_style", "Google Charon (informative) with the podcast-host style prompt", "Charon",
-     HOST_PROMPT),
-    ("8_Google_Achird_host_style", "Google Achird (friendly) with the podcast-host style prompt", "Achird",
-     HOST_PROMPT),
+    ("3_Google_Alnilam_current", "Google Alnilam, as episodes use it now", "Alnilam", {}),
+    ("4_Google_Alnilam_before_Dec_18",
+     "Google Alnilam as episodes used it until December 18, 2026 (newsreader prompt, treble as read)",
+     "Alnilam", {"prompt": NEWSREADER_PROMPT, "treble_cut_db": 0}),
+    ("5_Google_Puck", "Google Puck (upbeat), with the episode's prompt and treble", "Puck", {}),
+    ("6_Google_Charon", "Google Charon (informative), with the episode's prompt and treble", "Charon", {}),
+    ("7_Google_Achird", "Google Achird (friendly), with the episode's prompt and treble", "Achird", {}),
 )
-SOFTER = ("5_Google_Alnilam_host_style_softer_treble",
-          "Sample 4 with the treble softened toward ElevenLabs' tone", "4_Google_Alnilam_host_style")
+# The second ElevenLabs sample: the V4 model episodes do not use.
+OTHER_V4 = {"eleven_v4": "eleven_v4_turbo", "eleven_v4_turbo": "eleven_v4"}
 # Gmail takes 25 MB per message, attachments included, and base64 adds a third.
 MAX_ATTACHMENT_BYTES = 17_000_000
 # Speech MP3s at this rate sound the same as at the episode's 192k and keep eight samples
@@ -128,16 +123,12 @@ def reference_excerpt(narration, script, text, output):
     return Path(output)
 
 
-def finish(legacy, source, output, intro_lufs, audio_filter=None):
-    """`source` filtered (optionally) and leveled to the intro, as an episode would be, as an MP3."""
+def finish(legacy, source, output, intro_lufs):
+    """`source` leveled to the intro, as an episode would be, as an MP3."""
     from podcast_v2.audio_polish import normalize_loudness
     from pydub import AudioSegment
 
     output = Path(output)
-    if audio_filter:
-        filtered = output.with_suffix(".filtered.wav")
-        _ffmpeg("-i", source, "-af", audio_filter, "-c:a", "pcm_s16le", filtered)
-        source = filtered
     if intro_lufs is not None:
         source = normalize_loudness(source, output.with_suffix(".leveled.wav"), intro_lufs)
     legacy.export_audio(AudioSegment.from_file(source), output, bitrate=SAMPLE_BITRATE)
@@ -159,8 +150,8 @@ def _cost(model):
 
 
 def eleven_account(legacy, voice_id):
-    """(report lines, credits left or None, v4 Turbo model id or None, voice name, Turbo credits per character)."""
-    lines, left, turbo, name, turbo_cost = [], None, None, None, None
+    """(report lines, credits left or None, {V4 model id: credits per character or None}, voice name)."""
+    lines, left, costs, name = [], None, {}, None
     try:
         plan = _get(legacy, "/user/subscription")
         used, limit = plan.get("character_count"), plan.get("character_limit")
@@ -187,8 +178,8 @@ def eleven_account(legacy, voice_id):
         for model in models:
             cost = _cost(model)
             described.append(f"{model['model_id']}" + (f" ({cost:g} credit per character)" if cost is not None else ""))
-            if not turbo and "turbo" in model["model_id"] and model.get("can_do_text_to_speech", True):
-                turbo, turbo_cost = model["model_id"], cost
+            if model.get("can_do_text_to_speech", True):
+                costs[model["model_id"]] = cost
         lines.append("V4 models: " + (", ".join(described) if described else "none listed") + ".")
     except Exception as error:
         lines.append(f"Model list unavailable ({error}).")
@@ -196,7 +187,7 @@ def eleven_account(legacy, voice_id):
         name = _get(legacy, f"/voices/{voice_id}").get("name")
     except Exception:
         pass
-    return lines, left, turbo, name, turbo_cost
+    return lines, left, costs, name
 
 
 def eleven_read(legacy, text, eleven, model, output):
@@ -237,29 +228,6 @@ def describe(path, text, label):
             f"{gaps}, brightness {brightness(path):.1f} dB.")
 
 
-def google_reading(legacy, text, google, out, stem):
-    """(raw path, note): a Gemini 3.8 Flash reading. A failed or off-pace reading is read once
-    more and the reading nearer the show's pace is kept; the note says what happened."""
-    from podcast_v2 import google_voice
-
-    readings, misses = [], []
-    for attempt in (1, 2):
-        try:
-            raw, _ = google_voice.read(legacy, text, google, out / f"raw_{stem}_{attempt}.mp3", GOOGLE_MODEL)
-        except Exception as error:
-            misses.append(f"reading {attempt} failed ({type(error).__name__}: {str(error)[:200]})")
-            continue
-        pace = len(text) / duration(raw)
-        readings.append((abs(pace - TYPICAL_PACE), attempt, raw, pace))
-        if NORMAL_PACE[0] <= pace <= NORMAL_PACE[1]:
-            break
-        misses.append(f"reading {attempt} ran at {pace:.1f} characters a second")
-    if not readings:
-        raise RuntimeError("; ".join(misses))
-    _, attempt, raw, _ = min(readings)
-    return raw, (f" ({'; '.join(misses)}; this is reading {attempt})" if misses else "")
-
-
 def compare(workflow, legacy, reference=None, email=True):
     """Make, report and (by default) email the samples. Returns the sample paths."""
     from podcast_v2 import google_voice
@@ -297,49 +265,47 @@ def compare(workflow, legacy, reference=None, email=True):
         intro_lufs = None
         notes.append(f"Intro loudness unavailable ({error}); samples are not leveled.")
 
-    account, left, turbo, voice_name, turbo_cost = eleven_account(legacy, eleven["voice_id"])
+    from podcast_v2.eleven_v4 import MODELS
+
+    account, left, costs, voice_name = eleven_account(legacy, eleven["voice_id"])
     voice_name = (voice_name or "episode voice").split(" - ")[0]
     safe = re.sub(r"\W+", "_", voice_name).strip("_")
     if narration:
         try:
             clip = reference_excerpt(narration, script, text, out / "reference.wav")
-            path = finish(legacy, clip, out / f"1_ElevenLabs_v4_{safe}_from_{Path(reference).stem[:8]}_episode.mp3",
+            path = finish(legacy, clip, out / f"1_ElevenLabs_{safe}_from_{Path(reference).stem[:8]}_episode.mp3",
                           intro_lufs)
-            samples.append(describe(path, text, f"ElevenLabs Eleven v4, {voice_name}: the episode's own narration"))
+            samples.append(describe(path, text, f"ElevenLabs, {voice_name}: the episode's own narration"))
         except Exception as error:
             notes.append(f"ElevenLabs reference failed ({type(error).__name__}: {str(error)[:200]}).")
-    needed = math.ceil(len(text) * (turbo_cost if turbo_cost is not None else 1.0))
-    if not turbo:
-        notes.append("No Eleven v4 Turbo model is listed for this account, so there is no Turbo sample.")
+    other = OTHER_V4.get(eleven.get("Model"))
+    name = MODELS.get(other, other)
+    needed = math.ceil(len(text) * (costs.get(other) if costs.get(other) is not None else 1.0))
+    if not other:
+        notes.append("Episodes do not use a V4 model, so there is no second ElevenLabs sample.")
+    elif other not in costs:
+        notes.append(f"{name} is not listed for this account, so there is no {name} sample.")
     elif left is not None and left >= needed:
         try:
-            raw = eleven_read(legacy, text, eleven, turbo, out / "raw_turbo.mp3")
-            path = finish(legacy, raw, out / f"2_ElevenLabs_v4_Turbo_{safe}.mp3", intro_lufs)
-            samples.append(describe(path, text, f"ElevenLabs {turbo}, {voice_name}, the episode's voice settings"))
+            raw = eleven_read(legacy, text, eleven, other, out / "raw_eleven.mp3")
+            path = finish(legacy, raw, out / f"2_ElevenLabs_{name.replace(' ', '_')}_{safe}.mp3", intro_lufs)
+            samples.append(describe(path, text, f"ElevenLabs {other}, {voice_name}, the episode's voice settings"))
         except Exception as error:
-            notes.append(f"Eleven v4 Turbo sample failed ({type(error).__name__}: {str(error)[:300]}).")
+            notes.append(f"{name} sample failed ({type(error).__name__}: {str(error)[:300]}).")
     else:
-        notes.append(f"No Eleven v4 Turbo sample: the account has "
+        notes.append(f"No {name} sample: the account has "
                      f"{f'{left:,}' if left is not None else 'an unknown number of'} credits left "
                      f"and the passage needs {needed:,}.")
 
     base = google_voice.settings(step)
-    made = {}
-    for stem, label, voice, prompt in GOOGLE_OPTIONS:
-        google = dict(base, voice=voice, prompt=prompt or base["prompt"])
+    for stem, label, voice, changes in GOOGLE_OPTIONS:
+        google = dict(base, voice=voice, **changes)
         try:
-            raw, note = google_reading(legacy, text, google, out, stem)
-            made[stem] = raw
+            raw, _ = google_voice.read(legacy, text, google, out / f"raw_{stem}.mp3", GOOGLE_MODEL)
             path = finish(legacy, raw, out / f"{stem}.mp3", intro_lufs)
-            samples.append(describe(path, text, f"{label} ({GOOGLE_MODEL}){note}"))
+            samples.append(describe(path, text, f"{label} ({GOOGLE_MODEL})"))
         except Exception as error:
             notes.append(f"{label} failed ({type(error).__name__}: {str(error)[:400]}).")
-        if stem == SOFTER[2] and stem in made:
-            try:
-                path = finish(legacy, made[stem], out / f"{SOFTER[0]}.mp3", intro_lufs, SOFTER_TREBLE)
-                samples.append(describe(path, text, SOFTER[1]))
-            except Exception as error:
-                notes.append(f"Softer-treble sample failed ({type(error).__name__}: {error}).")
 
     files = sorted(out.glob("[0-9]_*.mp3"))
     lines = ["## Voice comparison", "",
@@ -353,7 +319,9 @@ def compare(workflow, legacy, reference=None, email=True):
              "ElevenLabs account:", *[f"- {line}" for line in account]]
     if notes:
         lines += ["", "Notes:", *[f"- {note}" for note in notes]]
-    lines += ["", "Podcast-host style prompt: " + HOST_PROMPT, "", "Passage:", "", text]
+    lines += ["", f"The episode's Google style prompt: {base['prompt']}",
+              f"Treble turned down {float(base.get('treble_cut_db') or 0):g} dB above 4.5 kHz, as in episodes; "
+              f"a reading off the show's pace is read once more, as in episodes.", "", "Passage:", "", text]
     report = "\n".join(lines)
     print(report)
     summary = os.getenv("GITHUB_STEP_SUMMARY")

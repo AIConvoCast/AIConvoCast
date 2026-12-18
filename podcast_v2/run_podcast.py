@@ -192,25 +192,29 @@ def is_quota_error(legacy, error):
 def narrate(legacy, text, eleven, output, fallback=True):
     """ElevenLabs narration with the configured model; returns (path, model used).
 
-    Eleven v4 runs through the Text to Dialogue API. If it fails for any reason
-    other than credits/quota, the same voice is retried on Eleven v3 so the
-    episode still ships; quota errors propagate to the Google fallback.
+    Eleven v4 and Eleven v4 Turbo run through podcast_v2/eleven_v4.py. If the model
+    fails for any reason other than credits/quota, the same voice is retried on
+    Eleven v4 (after Turbo), then on Eleven v3, so the episode still ships; quota
+    errors propagate to the Google fallback.
     """
-    model = eleven.get("Model")
-    if model != "eleven_v4":
-        return legacy.generate_voice_audio(text, eleven["voice_id"], output, eleven), model
-    from podcast_v2.eleven_v4 import generate_voice_audio
+    from podcast_v2.eleven_v4 import MODELS, generate_voice_audio
 
-    try:
-        return generate_voice_audio(text, eleven["voice_id"], output, eleven, legacy), model
-    except Exception as error:
-        if not fallback or is_quota_error(legacy, error):
-            raise
-        print(f"  ⚠️ Eleven v4 narration failed ({type(error).__name__}: {error}); "
-              "retrying with Eleven v3 and the same voice.")
-        fallback = dict(eleven, Model="eleven_v3")
-        return (legacy.generate_voice_audio(text, eleven["voice_id"], output, fallback),
-                f"eleven_v3 (fallback after Eleven v4 failed: {type(error).__name__})")
+    model = eleven.get("Model")
+    if model not in MODELS:
+        return legacy.generate_voice_audio(text, eleven["voice_id"], output, eleven), model
+    failed = []
+    for attempt in dict.fromkeys([model, "eleven_v4"]):
+        try:
+            path = generate_voice_audio(text, eleven["voice_id"], output, dict(eleven, Model=attempt), legacy)
+            return path, attempt + (f" (fallback after {failed[0]})" if failed else "")
+        except Exception as error:
+            if not fallback or is_quota_error(legacy, error):
+                raise
+            failed.append(f"{MODELS[attempt]} failed: {type(error).__name__}")
+            print(f"  ⚠️ {MODELS[attempt]} narration failed ({type(error).__name__}: {error}); retrying with "
+                  f"{'Eleven v4' if attempt != 'eleven_v4' else 'Eleven v3'} and the same voice.")
+    return (legacy.generate_voice_audio(text, eleven["voice_id"], output, dict(eleven, Model="eleven_v3")),
+            f"eleven_v3 (fallback after {'; '.join(failed)})")
 
 
 def episode_clips(workflow):
@@ -220,11 +224,16 @@ def episode_clips(workflow):
     return files[0], files[-1]
 
 
-def voice_sample(workflow, legacy, text_path=VOICE_SAMPLE_PATH):
-    """Narrate the sample text with the workflow's ElevenLabs settings, with no
-    fallback, upload or email, normalize it as an episode would, and report its
-    pace and loudness next to the intro, outro and latest saved audio."""
+def voice_sample(workflow, legacy, text_path=VOICE_SAMPLE_PATH, limit=None):
+    """Narrate the sample text (or its opening, up to `limit` characters at a sentence
+    end) with the workflow's ElevenLabs settings, with no fallback, upload or email,
+    normalize it as an episode would, and report its pace and loudness next to the
+    intro, outro and latest saved audio."""
     text = Path(text_path).read_text(encoding="utf-8").strip()
+    if limit:
+        from podcast_v2.voice_compare import passage
+
+        text = passage(text, limit)
     eleven = next(step["elevenlabs"] for step in workflow["steps"] if step["type"] == "voice")
     output = Path(legacy.MP3_OUTPUT_DIR) / f"voice_sample_{eleven.get('Model', 'elevenlabs')}.mp3"
     path, model = narrate(legacy, text, eleven, output, fallback=False)
@@ -682,15 +691,15 @@ def main(argv=None):
                         help="Run only the prior-episode and research steps and show the brief "
                              "(no script, audio, uploads or email).")
     parser.add_argument("--voice-sample", action="store_true",
-                        help="Narrate podcast_v2/voice_sample.txt with the workflow's ElevenLabs settings "
-                             "(no fallback, upload or email).")
+                        help="Narrate podcast_v2/voice_sample.txt (or its opening, up to $VOICE_SAMPLE_CHARS "
+                             "characters) with the workflow's ElevenLabs settings (no fallback, upload or email).")
     parser.add_argument("--google-voice-sample", action="store_true",
                         help="Read podcast_v2/voice_sample.txt (or, with GOOGLE_VOICE_TEXT=latest_script, the "
                              "latest episode script) with each Gemini-TTS model and Chirp 3 HD to compare "
                              "them; GOOGLE_VOICE_MODELS lists the models (no upload or email).")
     parser.add_argument("--voice-comparison", action="store_true",
                         help="Read one passage with the episode's ElevenLabs voice (cut from the saved narration "
-                             "in $VOICE_REFERENCE, plus Eleven v4 Turbo if credits allow) and Google voice "
+                             "in $VOICE_REFERENCE, plus the other V4 model if credits allow) and Google voice "
                              "options, report the ElevenLabs plan and credits, and email the MP3s "
                              "(no upload or episode).")
     parser.add_argument("--preview-script", action="store_true",
@@ -727,7 +736,8 @@ def main(argv=None):
         print(f"🎯 Custom topic episode: {topic}")
     legacy = load_legacy()
     if args.voice_sample:
-        voice_sample(workflow, legacy)
+        limit = os.getenv("VOICE_SAMPLE_CHARS", "").strip()
+        voice_sample(workflow, legacy, limit=int(limit) if limit else None)
         return 0
     if args.google_voice_sample:
         models = [m.strip() for m in os.getenv("GOOGLE_VOICE_MODELS", "").split(",") if m.strip()]

@@ -464,9 +464,20 @@ class GoogleVoiceTests(unittest.TestCase):
         patcher = mock.patch.object(google_voice, "loudness", side_effect=lambda path: -20.0 - len(self.leveled))
         patcher.start()
         self.addCleanup(patcher.stop)
+        self.softened = []
+        patcher = mock.patch.object(google_voice, "soften", side_effect=self.fake_soften)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.quiet = contextlib.redirect_stdout(io.StringIO())
+        self.quiet.__enter__()
+        self.addCleanup(self.quiet.__exit__, None, None, None)
 
     def fake_level(self, path, destination, target=google_voice.PART_LUFS):
         self.leveled.append((Path(path).name, target))
+        return path
+
+    def fake_soften(self, path, destination, cut_db):
+        self.softened.append((Path(path).name, cut_db))
         return path
 
     @staticmethod
@@ -503,7 +514,10 @@ class GoogleVoiceTests(unittest.TestCase):
     def test_settings_list_models_newest_first_over_the_defaults(self):
         settings = google_voice.settings({"google_voice": {"voice": "Charon"}})
         self.assertEqual((settings["models"], settings["voice"]), (google_voice.DEFAULTS["models"], "Charon"))
-        self.assertIn("professional podcast newsreader", settings["prompt"])
+        self.assertIn("host of a daily AI news podcast", settings["prompt"])
+        self.assertIn("without long pauses", settings["prompt"])
+        self.assertEqual((settings["voice"], google_voice.DEFAULTS["voice"]), ("Charon", "Alnilam"))
+        self.assertEqual(settings["treble_cut_db"], 5)
         self.assertEqual(google_voice.settings({"google_voice": {"model": "gemini-x-tts"}})["models"], ["gemini-x-tts"])
         self.assertEqual(google_voice.settings({"google_voice": {"model": ""}})["models"], [])
         self.assertNotIn("model", settings)
@@ -530,8 +544,42 @@ class GoogleVoiceTests(unittest.TestCase):
         self.assertEqual(first.kwargs["voice"][1], {"language_code": "en-US", "name": "Alnilam", "model_name": model})
         self.assertEqual(first.kwargs["audio_config"][1], {"audio_encoding": "LINEAR16", "sample_rate_hertz": 24000})
         self.assertEqual(self.leveled, [("part_1.wav", -21.0), ("part_2.wav", -21.0)])
+        self.assertEqual(self.softened, [("part_1.wav", 5.0), ("part_2.wav", 5.0)])  # treble down before leveling
         self.assertEqual(len(legacy.merged), 2)
         legacy.generate_google_voice_audio.assert_not_called()
+
+    def test_a_part_read_off_the_shows_pace_is_read_again_and_the_nearer_reading_kept(self):
+        chunk = "x" * 160  # 10 seconds at the show's 16 characters a second
+
+        def run(paces):
+            reads = []
+
+            def read_part(text):
+                reads.append(text)
+                return self.spoken(text, paces[len(reads) - 1])
+            with tempfile.TemporaryDirectory() as directory:
+                legacy = self.legacy(directory, [chunk], mock.Mock())
+                legacy.export_audio = lambda audio, output, bitrate: Path(output).write_bytes(
+                    str(round(len(chunk) / audio.duration_seconds, 1)).encode())
+                path = google_voice.gemini(legacy, chunk, google_voice.settings({}), Path(directory) / "out.mp3",
+                                           model="gemini-x-tts", reader=read_part)
+                return float(Path(path).read_bytes()), len(reads)
+
+        self.assertEqual(run([16.5]), (16.5, 1))  # on pace: read once
+        self.assertEqual(run([10.3, 16.0]), (16.0, 2))  # dragged: read again
+        self.assertEqual(run([12.0, 11.0]), (12.0, 2))  # both slow: the nearer one is kept
+        self.assertEqual(run([5.8, 15.0]), (15.0, 2))  # far too slow, then fine
+        with self.assertRaisesRegex(RuntimeError, "outside normal speech"):
+            run([5.8, 6.0])  # never normal speech: the next model reads the script
+
+    def test_treble_cut_zero_leaves_the_treble_as_read(self):
+        client = mock.Mock()
+        client.synthesize_speech.return_value = SimpleNamespace(audio_content=self.wav())
+        with tempfile.TemporaryDirectory() as directory:
+            legacy = self.legacy(directory, ["Part one."], client)
+            google_voice.gemini(legacy, "Part one.", dict(google_voice.settings({}), treble_cut_db=0),
+                                Path(directory) / "out.mp3", model="gemini-x-tts")
+        self.assertEqual(self.softened, [])
 
     def test_a_single_part_is_exported_as_it_is(self):
         client = mock.Mock()
@@ -658,7 +706,7 @@ class GoogleVoiceTests(unittest.TestCase):
         self.assertEqual(bodies[2]["generationConfig"]["responseModalities"], ["AUDIO"])
         part = bodies[2]["contents"][0]["parts"][0]
         self.assertEqual(part["text"], "Part two.")
-        self.assertIn("professional podcast newsreader", part["speechMetadata"]["style"])
+        self.assertIn("host of a daily AI news podcast", part["speechMetadata"]["style"])
 
     def test_agent_platform_access_refusals_are_raised_with_googles_reason(self):
         session = mock.Mock()
@@ -775,6 +823,41 @@ class GoogleVoiceTests(unittest.TestCase):
         self.assertIn("- Chirp 3 HD Alnilam: FAILED", summary)
 
 
+class GoogleTrebleTests(unittest.TestCase):
+    """Gemini sounds brighter than the ElevenLabs voice; its treble is turned down before leveling."""
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
+    def test_soften_turns_down_the_treble_and_leaves_the_voice_range(self):
+        import struct
+        import wave
+
+        def level_db(path):
+            with wave.open(str(path)) as audio:
+                frames = audio.readframes(audio.getnframes())
+            samples = struct.unpack(f"<{len(frames) // 2}h", frames)[2400:-2400]  # skip the filter's settling
+            return 20 * math.log10(math.sqrt(sum(value * value for value in samples) / len(samples)))
+
+        with tempfile.TemporaryDirectory() as directory:
+            for frequency, low, high in ((8000, -5.5, -4.0), (500, -0.3, 0.3)):
+                tone = Path(directory) / f"tone_{frequency}.wav"
+                with wave.open(str(tone), "wb") as out:
+                    out.setnchannels(1)
+                    out.setsampwidth(2)
+                    out.setframerate(24000)
+                    out.writeframes(b"".join(struct.pack("<h", int(8000 * math.sin(2 * math.pi * frequency * i / 24000)))
+                                             for i in range(24000)))
+                softer = google_voice.soften(tone, Path(directory) / f"softer_{frequency}.wav", 5)
+                self.assertEqual(softer, Path(directory) / f"softer_{frequency}.wav")
+                change = level_db(softer) - level_db(tone)
+                self.assertTrue(low <= change <= high, (frequency, change))
+
+    def test_a_part_that_cannot_be_filtered_is_kept_as_read(self):
+        with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch("subprocess.run", side_effect=FileNotFoundError("ffmpeg")):
+            part = Path(directory) / "part_1.wav"
+            self.assertEqual(google_voice.soften(part, Path(directory) / "softer.wav", 5), part)
+
+
 class VoiceComparisonTests(unittest.TestCase):
     """One passage read by the ElevenLabs reference and Google options, leveled and emailed together."""
 
@@ -825,41 +908,6 @@ class VoiceComparisonTests(unittest.TestCase):
                                             "1 pause over 0.35 seconds (longest 0.6, 1 seconds in all), "
                                             "brightness "), line)
 
-    def test_an_off_pace_or_failed_google_reading_is_read_again_and_the_nearer_pace_kept(self):
-        text = "x" * 160  # 10 seconds at the show's 16 characters a second
-        google = {"voice": "Alnilam", "prompt": "Read it."}
-
-        def run(lengths):
-            """Readings of `lengths` seconds (None fails); returns (raw name, note, number of reads)."""
-            reads = []
-
-            def read(legacy, text, google, output, model, report=None):
-                reads.append(model)
-                length = lengths[len(reads) - 1]
-                if length is None:
-                    raise RuntimeError("part 1 read 160 characters in 21.3 seconds, outside normal speech.")
-                Path(output).write_text(str(length))
-                return Path(output), "Agent Platform"
-
-            with tempfile.TemporaryDirectory() as directory, \
-                    mock.patch.object(google_voice, "read", side_effect=read), \
-                    mock.patch.object(voice_compare, "duration", side_effect=lambda path: float(Path(path).read_text())):
-                raw, note = voice_compare.google_reading(None, text, google, Path(directory), "4_Google_Alnilam")
-                self.assertEqual(set(reads), {"gemini-3.8-flash-tts"})
-                return raw.name, note, len(reads)
-
-        self.assertEqual(run([10.0]), ("raw_4_Google_Alnilam_1.mp3", "", 1))  # on pace: read once
-        self.assertEqual(run([16.0, 10.5]), (
-            "raw_4_Google_Alnilam_2.mp3", " (reading 1 ran at 10.0 characters a second; this is reading 2)", 2))
-        self.assertEqual(run([16.0, 20.0]), (  # both slow: the faster one is kept and both are noted
-            "raw_4_Google_Alnilam_1.mp3", " (reading 1 ran at 10.0 characters a second; "
-            "reading 2 ran at 8.0 characters a second; this is reading 1)", 2))
-        name, note, count = run([None, 9.5])
-        self.assertEqual((name, count), ("raw_4_Google_Alnilam_2.mp3", 2))
-        self.assertTrue(note.startswith(" (reading 1 failed (RuntimeError: part 1 read 160 characters"), note)
-        with self.assertRaisesRegex(RuntimeError, "reading 1 failed .*; reading 2 failed"):
-            run([None, None])
-
     def test_the_account_report_names_the_plan_credits_reset_and_v4_costs(self):
         responses = {
             "/user/subscription": {"tier": "creator", "character_count": 120500, "character_limit": 121000,
@@ -875,8 +923,8 @@ class VoiceComparisonTests(unittest.TestCase):
             self.assertEqual(headers, {"xi-api-key": "key"})
             return SimpleNamespace(status_code=200, json=lambda: responses[url.split("/v1", 1)[1]], text="")
         legacy = SimpleNamespace(ELEVENLABS_API_KEY="key", requests=SimpleNamespace(get=get))
-        lines, left, turbo, name, turbo_cost = voice_compare.eleven_account(legacy, "V")
-        self.assertEqual((left, turbo, name, turbo_cost), (500, "eleven_v4_turbo", "Liam", 0.5))
+        lines, left, costs, name = voice_compare.eleven_account(legacy, "V")
+        self.assertEqual((left, costs, name), (500, {"eleven_v4": 1.0, "eleven_v4_turbo": 0.5}, "Liam"))
         self.assertEqual(lines, [
             "Plan: creator; 120,500 of 121,000 credits used this period, 500 left; credits reset January 1, 2027.",
             "Usage-based billing past the monthly credits: available on this plan.",
@@ -909,12 +957,12 @@ class VoiceComparisonTests(unittest.TestCase):
         reads, finished, emails = [], [], []
 
         def read(legacy, text, google, output, model, report=None):
-            reads.append((text, google["voice"], google["prompt"], model))
+            reads.append((text, google["voice"], google["prompt"], google["treble_cut_db"], model))
             Path(output).write_bytes(b"raw")
             return Path(output), "Agent Platform"
 
-        def finish(legacy, source, output, intro_lufs, audio_filter=None):
-            finished.append((Path(source).name, Path(output).name, intro_lufs, audio_filter))
+        def finish(legacy, source, output, intro_lufs):
+            finished.append((Path(source).name, Path(output).name, intro_lufs))
             Path(output).write_bytes(b"mp3")
             return Path(output)
 
@@ -928,7 +976,7 @@ class VoiceComparisonTests(unittest.TestCase):
                 list_files_in_gcs_folder=lambda prefix: ["scripts/20261214_214253_OpenAI_Skydive.txt"],
                 download_file_from_gcs=download_file)
             account = (["Plan: creator; 121,000 of 121,000 credits used this period, 0 left."], 0,
-                       "eleven_v4_turbo", "Liam", 0.5)
+                       {"eleven_v4": 1.0, "eleven_v4_turbo": 0.5}, "Liam")
             with mock.patch.object(voice_compare, "eleven_account", return_value=account), \
                     mock.patch.object(voice_compare, "reference_excerpt",
                                       side_effect=lambda narration, script, text, output: output), \
@@ -936,7 +984,6 @@ class VoiceComparisonTests(unittest.TestCase):
                     mock.patch.object(voice_compare, "describe",
                                       side_effect=lambda path, text, label: f"{Path(path).name}: {label}."), \
                     mock.patch.object(google_voice, "read", side_effect=read), \
-                    mock.patch.object(voice_compare, "duration", side_effect=lambda path: 80.0), \
                     mock.patch("podcast_v2.audio_polish.measure_loudness", return_value={"input_i": "-21.5"}), \
                     mock.patch("podcast_email.send_files",
                                side_effect=lambda subject, body, files: emails.append((subject, body, files))), \
@@ -946,24 +993,22 @@ class VoiceComparisonTests(unittest.TestCase):
                                               reference=reference)
             names = [path.name for path in files]
 
-        self.assertEqual(names, ["1_ElevenLabs_v4_Liam_from_20261214_episode.mp3", "3_Google_Alnilam_current.mp3",
-                                 "4_Google_Alnilam_host_style.mp3", "5_Google_Alnilam_host_style_softer_treble.mp3",
-                                 "6_Google_Puck_host_style.mp3", "7_Google_Charon_host_style.mp3",
-                                 "8_Google_Achird_host_style.mp3"])
+        self.assertEqual(names, ["1_ElevenLabs_Liam_from_20261214_episode.mp3", "3_Google_Alnilam_current.mp3",
+                                 "4_Google_Alnilam_before_Dec_18.mp3", "5_Google_Puck.mp3", "6_Google_Charon.mp3",
+                                 "7_Google_Achird.mp3"])
         text = voice_compare.passage(script)
         self.assertTrue(text.startswith("Today we look at three stories.") and len(text) <= voice_compare.PASSAGE_CHARS)
-        episode_prompt = google_voice.DEFAULTS["prompt"]
-        self.assertEqual(reads, [(text, "Alnilam", episode_prompt, "gemini-3.8-flash-tts")]
-                         + [(text, voice, voice_compare.HOST_PROMPT, "gemini-3.8-flash-tts")
-                            for voice in ("Alnilam", "Puck", "Charon", "Achird")])
-        # The softer version filters sample 4's reading; every sample is leveled to the intro.
-        self.assertIn(("raw_4_Google_Alnilam_host_style_1.mp3", "5_Google_Alnilam_host_style_softer_treble.mp3",
-                       -21.5, voice_compare.SOFTER_TREBLE), finished)
-        self.assertEqual({entry[2] for entry in finished}, {-21.5})
+        episode_prompt, cut = google_voice.DEFAULTS["prompt"], google_voice.DEFAULTS["treble_cut_db"]
+        self.assertEqual(reads, [
+            (text, "Alnilam", episode_prompt, cut, "gemini-3.8-flash-tts"),
+            (text, "Alnilam", voice_compare.NEWSREADER_PROMPT, 0, "gemini-3.8-flash-tts"),  # as before December 18
+            *[(text, voice, episode_prompt, cut, "gemini-3.8-flash-tts") for voice in ("Puck", "Charon", "Achird")]])
+        self.assertEqual({entry[2] for entry in finished}, {-21.5})  # every sample is leveled to the intro
         (subject, body, attached), = emails
         self.assertEqual([path.name for path in attached], names)
-        self.assertIn(f"No Eleven v4 Turbo sample: the account has 0 credits left and the passage needs "
-                      f"{math.ceil(len(text) / 2):,}.", body)
+        # Episodes use Turbo, so the second ElevenLabs sample would be Eleven v4, at a credit a character.
+        self.assertIn(f"No Eleven v4 sample: the account has 0 credits left and the passage needs {len(text):,}.",
+                      body)
         self.assertIn("Plan: creator; 121,000 of 121,000 credits used this period, 0 left.", body)
         self.assertIn('the opening of the December 14 episode "OpenAI Skydive"', body)
         self.assertIn(text, body)
@@ -1162,10 +1207,10 @@ class ElevenV4Tests(unittest.TestCase):
         return eleven_v4.generate_voice_audio(text, self.config["voice_id"], self.output,
                                               config or self.config, self.legacy)
 
-    def test_both_workflows_use_v4_and_the_existing_voice(self):
+    def test_both_workflows_use_v4_turbo_and_the_existing_voice(self):
         for path in (run_podcast.WORKFLOW_PATH, run_podcast.TOPIC_WORKFLOW_PATH):
             config = next(s["elevenlabs"] for s in run_podcast.load_json(path)["steps"] if s["type"] == "voice")
-            self.assertEqual(config["Model"], "eleven_v4")
+            self.assertEqual(config["Model"], "eleven_v4_turbo")  # half the credits of Eleven v4
             self.assertEqual(config["voice_id"], "TX3LPaxmHKxFdv7VOQHJ")
             self.assertNotIn("Speed", config)
             self.assertNotIn("Style", config)
@@ -1176,7 +1221,8 @@ class ElevenV4Tests(unittest.TestCase):
         call = self.legacy.requests.post.call_args
         self.assertEqual(call.args, ("https://api.elevenlabs.io/v1/text-to-dialogue",))
         self.assertEqual(call.kwargs["json"], {
-            "model_id": "eleven_v4", "inputs": [{"text": "A short script.", "voice_id": self.config["voice_id"]}],
+            "model_id": "eleven_v4_turbo",
+            "inputs": [{"text": "A short script.", "voice_id": self.config["voice_id"]}],
             "settings": {"stability": 0.39, "similarity": 0.7},
         })
         self.assertEqual(call.kwargs["params"], {"output_format": "mp3_44100_128"})
@@ -1184,6 +1230,37 @@ class ElevenV4Tests(unittest.TestCase):
         self.assertEqual(self.output.read_bytes(), b"audio")
         self.legacy.merge_multiple_audio_files.assert_not_called()
         self.responses[0].close.assert_called_once()
+
+    def test_turbo_reads_through_text_to_speech_when_dialogue_refuses_it(self):
+        refused = mock.Mock(status_code=422, text='{"detail": "model eleven_v4_turbo is not supported"}', content=b"")
+        ok = mock.Mock(status_code=200, text="", content=b"audio")
+        self.legacy.requests.post.side_effect = [refused] + [ok] * 10
+        text = " ".join(f"Story {i} brings a new development." for i in range(120))
+        self.generate(text)
+        calls = self.legacy.requests.post.call_args_list
+        self.assertEqual(calls[0].args, ("https://api.elevenlabs.io/v1/text-to-dialogue",))
+        speech = calls[1:]
+        self.assertGreater(len(speech), 1)
+        self.assertEqual({call.args for call in speech},
+                         {("https://api.elevenlabs.io/v1/text-to-speech/TX3LPaxmHKxFdv7VOQHJ",)})
+        bodies = [call.kwargs["json"] for call in speech]
+        chunks = [body["text"] for body in bodies]
+        self.assertEqual(" ".join(chunks), text)
+        self.assertEqual(bodies[0]["model_id"], "eleven_v4_turbo")
+        self.assertEqual(bodies[0]["voice_settings"], {"stability": 0.39, "similarity_boost": 0.7})
+        self.assertEqual(bodies[0]["next_text"], chunks[1][:100])
+        self.assertNotIn("previous_text", bodies[0])
+        self.assertEqual(bodies[1]["previous_text"], chunks[0][-100:])
+        self.assertEqual(self.output.read_bytes(), b"audio" * len(chunks))
+
+    def test_eleven_v4_refused_by_dialogue_is_not_sent_elsewhere(self):
+        refused = mock.Mock(status_code=422, text="unsupported parameter", content=b"")
+        self.legacy.requests.post.side_effect = None
+        self.legacy.requests.post.return_value = refused
+        with self.assertRaisesRegex(eleven_v4.Refused, "422: unsupported parameter"):
+            self.generate(config=dict(self.config, Model="eleven_v4"))
+        self.assertEqual(self.legacy.requests.post.call_count, 1)
+        self.assertFalse(self.output.exists())
 
     def test_long_script_keeps_words_order_and_bounded_continuity(self):
         text = " ".join(f"Story {i} brings a new development." for i in range(230))
@@ -1274,8 +1351,8 @@ class ElevenV4Tests(unittest.TestCase):
         step = next(s for s in run_podcast.load_json(run_podcast.WORKFLOW_PATH)["steps"] if s["type"] == "voice")
         with mock.patch.object(runner, "resolve", return_value="A short script."):
             runner.run_voice(step)
-        self.assertEqual(runner.narration, "ElevenLabs eleven_v4, voice TX3LPaxmHKxFdv7VOQHJ")
-        self.assertIn("**Narration:** ElevenLabs eleven_v4", "\n".join(runner.summary_lines()))
+        self.assertEqual(runner.narration, "ElevenLabs eleven_v4_turbo, voice TX3LPaxmHKxFdv7VOQHJ")
+        self.assertIn("**Narration:** ElevenLabs eleven_v4_turbo", "\n".join(runner.summary_lines()))
 
     def test_v4_api_error_retries_the_same_voice_on_v3(self):
         failed = mock.Mock(status_code=422, text="unsupported parameter", content=b"")
@@ -1291,8 +1368,29 @@ class ElevenV4Tests(unittest.TestCase):
         config = v3.call_args.args[3]
         self.assertEqual((config["Model"], config["voice_id"], config["Stability"]),
                          ("eleven_v3", "TX3LPaxmHKxFdv7VOQHJ", 0.39))
-        self.assertIn("eleven_v3 (fallback", runner.narration)
+        # Turbo is refused on both endpoints, then Eleven v4 on Text to Dialogue, then v3 reads it.
+        calls = self.legacy.requests.post.call_args_list
+        self.assertEqual([(call.args[0].rsplit("/", 2)[-2:], call.kwargs["json"]["model_id"]) for call in calls], [
+            (["v1", "text-to-dialogue"], "eleven_v4_turbo"),
+            (["text-to-speech", "TX3LPaxmHKxFdv7VOQHJ"], "eleven_v4_turbo"),
+            (["v1", "text-to-dialogue"], "eleven_v4")])
+        self.assertEqual(runner.narration, "ElevenLabs eleven_v3 (fallback after Eleven v4 Turbo failed: Refused; "
+                                           "Eleven v4 failed: Refused), voice TX3LPaxmHKxFdv7VOQHJ")
         self.assertEqual(len(self.legacy.uploads), 1)
+
+    def test_a_turbo_failure_retries_the_same_voice_on_eleven_v4(self):
+        refused = mock.Mock(status_code=422, text="unsupported model", content=b"")
+        ok = mock.Mock(status_code=200, text="", content=b"audio")
+        self.legacy.requests.post.side_effect = [refused, refused, ok]
+        runner = run_podcast.Runner({"steps": []}, self.legacy, audio=FakeAudio())
+        step = next(s for s in run_podcast.load_json(run_podcast.WORKFLOW_PATH)["steps"] if s["type"] == "voice")
+        with mock.patch.object(runner, "resolve", return_value="A short script."), \
+                mock.patch.object(self.legacy, "generate_voice_audio", create=True) as v3:
+            runner.run_voice(step)
+        v3.assert_not_called()
+        self.assertEqual(self.legacy.requests.post.call_args.kwargs["json"]["model_id"], "eleven_v4")
+        self.assertEqual(runner.narration, "ElevenLabs eleven_v4 (fallback after Eleven v4 Turbo failed: Refused), "
+                                           "voice TX3LPaxmHKxFdv7VOQHJ")
 
     def test_v4_quota_error_skips_v3_and_uses_google(self):
         self.legacy.requests.post.side_effect = None
@@ -1310,9 +1408,14 @@ class ElevenV4Tests(unittest.TestCase):
         sample.write_text("A short sample.")
         workflow = run_podcast.load_json(run_podcast.WORKFLOW_PATH)
         path = run_podcast.voice_sample(workflow, self.legacy, text_path=sample)
-        self.assertEqual(Path(path).name, "voice_sample_eleven_v4.mp3")
-        self.assertEqual(self.legacy.requests.post.call_args.kwargs["json"]["model_id"], "eleven_v4")
+        self.assertEqual(Path(path).name, "voice_sample_eleven_v4_turbo.mp3")
+        self.assertEqual(self.legacy.requests.post.call_args.kwargs["json"]["model_id"], "eleven_v4_turbo")
         self.assertEqual(self.legacy.uploads, [])
+        # A short sample reads only the opening, ending at a sentence: a cheap check of the voice.
+        sample.write_text("First sentence of the sample. Second sentence goes on for a while longer.")
+        run_podcast.voice_sample(workflow, self.legacy, text_path=sample, limit=40)
+        self.assertEqual(self.legacy.requests.post.call_args.kwargs["json"]["inputs"][0]["text"],
+                         "First sentence of the sample.")
         failed = mock.Mock(status_code=500, text="boom", content=b"")
         failed.raise_for_status.side_effect = RuntimeError("500 boom")
         self.legacy.requests.post.side_effect = None
